@@ -180,6 +180,8 @@ Rscript scripts/analyze_trial.R --exp <试验ID> --json --json-out /tmp/<试验�
 ├── 图表/      16 张（产量等级分布、增产分布、亩产分布、生育期分布、
 │              生育期vs产量、筛选前后性状对比、亲本晋级表现、雷达图、
 │              性状分布×5、性状相关性矩阵、株高vs产量、百粒重vs产量）
+│              ⚠️ 多点试验另有按品种/按地点展开的辅助图（产量生育期_<品种>.png、
+│              分地点_<类型>_<地点>.png），不进正文分诊；正文分诊单元共 19 个
 └── 数据表/    yield_ranking / promoted / eliminated / cross_stats /
                parent_stats / overview / yield_stats / growth_stats / increase_stats
 ```
