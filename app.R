@@ -1,7 +1,7 @@
 # =============================================================================
 # 田间记录本生成及数据分析系统 - Shiny App
 # 基于soyplant库的田间试验规划工具
-# 支持三种记录本类型：群体、株行、产比
+# 支持四种记录本类型：群体、单株、株行、产比
 # 流程：上传 -> 维护 -> 生成记录本
 # =============================================================================
 
@@ -30,7 +30,9 @@ source("shared/db_persistence.R")
 source("shared/mod_experiments.R")
 source("shared/mod_line_selection.R")
 source("shared/mod_population.R")
+source("shared/mod_plant.R")
 source("shared/mod_yield_test.R")
+source("shared/mod_analysis_result.R")
 source("shared/mod_settings.R")
 # 加载分析功能
 source("shared/mod_analysis.R")
@@ -78,19 +80,25 @@ ui <- navbarPage(
   useShinyjs(),
 
   # === 1. 群体记录本 ===
-  tabPanel("群体记录本",
+  tabPanel("群体",
     icon = icon("dna"),
     population_ui("pop_mod")
   ),
 
+  # === 单株记录本 ===
+  tabPanel("单株",
+    icon = icon("seedling"),
+    plant_ui("plant_mod")
+  ),
+
   # === 2. 株行记录本 ===
-  tabPanel("株行记录本",
+  tabPanel("株行",
     icon = icon("leaf"),
     line_selection_ui("line_mod")
   ),
 
   # === 3. 产比记录本 ===
-  tabPanel("产比记录本",
+  tabPanel("产比",
     icon = icon("balance-scale"),
     yield_test_ui("yield_mod")
   ),
@@ -105,21 +113,14 @@ ui <- navbarPage(
   # === 5. 田间种植 ===
   # 已移至独立软件「田间试验种植规划系统」，本系统不再内置该入口。
 
-  # === 6. 分析 ===
-  tabPanel(
-    "分析",
-    icon = icon("chart-bar"),
-    generic_analysis_ui("gen_analysis")
-  ),
-
-  # === 7. E智导入 ===
+  # === 6. E智导入 ===
   tabPanel(
     "E智导入",
     icon = icon("upload"),
     settings_ui("settings_mod")
   ),
 
-  # === 8. 其它试验 ===
+  # === 7. 其它试验 ===
   tabPanel(
     "其它试验",
     icon = icon("file-import"),
@@ -137,7 +138,7 @@ ui <- navbarPage(
           h2("田间记录本生成及数据分析系统"),
           p(class = "about-hero-version", "v1.0"),
           p(class = "about-hero-desc",
-            "基于 soyplant 库的大豆育种数据分析工具，一站式完成群体、株行、产比三种记录本的生成、管理与性状统计分析。"
+            "基于 soyplant 库的大豆育种数据分析工具，一站式完成群体、单株、株行、产比四种记录本的生成、管理与性状统计分析。"
           )
         )
       ),
@@ -230,11 +231,11 @@ ui <- navbarPage(
 server <- function(input, output, session) {
   experiments_server("exp_mod")
   population_server("pop_mod")
+  plant_server("plant_mod")
   line_selection_server("line_mod")
   yield_test_server("yield_mod")
   settings_server("settings_mod")
   regional_import_server("regional_import")
-  generic_analysis_server("gen_analysis")
   # buildDesignplotServer(input, output, session)  # 已拆分至独立软件
 
   # 中转：mod_experiments 导入成功后向 designplot 发送的 refresh 消息，

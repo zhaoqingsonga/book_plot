@@ -50,6 +50,14 @@ $(document).ready(function() {
     });
   });
 
+  Shiny.addCustomMessageHandler('toggle_analyze_btn', function(message) {
+    var sel = '[id$="btn_analyze_exp"]';
+    var btns = document.querySelectorAll(sel);
+    btns.forEach(function(btn) {
+      btn.style.display = message.show ? 'inline-block' : 'none';
+    });
+  });
+
   // 通知田间种植模块刷新试验下拉框
   Shiny.addCustomMessageHandler('refresh_designplot_experiments', function(message) {
     if (window.Shiny) {

@@ -239,7 +239,7 @@ regional_import_server <- function(id) {
       else {
         ch <- setNames(batches$import_batch_id, paste0(batches$trial_name," | ",batches$group_label," | ",batches$row_count,"行 | ",batches$import_time))
         cur <- isolate(input$selected_batch)
-        if (!cur %in% batches$import_batch_id) cur <- batches$import_batch_id[1]
+        if (length(cur) == 0 || !cur %in% batches$import_batch_id) cur <- batches$import_batch_id[1]
         updateSelectizeInput(session, "selected_batch", choices=ch, selected=cur)
       }
     })

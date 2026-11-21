@@ -2,6 +2,22 @@
 # 分析功能主调度器 + Modal 渲染
 # ==============================================================================
 
+# 分析管线内部大量使用裸 dplyr 动词（filter/mutate/...）与 %>% 管道，但各 analysis_*.R
+# 只做 requireNamespace("dplyr") 探测、并未 attach。为让 run_analysis / analysis_load_trial
+# 被任意入口（Shiny / CLI / 测试）source 后都能自包含运行，这里显式 attach dplyr
+# （dplyr 同时 re-export %>%），而不是依赖调用方先 library(dplyr)。
+suppressPackageStartupMessages(library(dplyr))
+
+reset_rownames <- function(x) {
+  # tibble 上设置 rownames 已弃用（tbl_df 行名恒为 NULL，本就无需重置）；
+  # 仅对非 tibble 的 data.frame 复位默认行名，避免 future dplyr/tibble 报错。
+  if (inherits(x, "data.frame") && !inherits(x, "tbl_df")) {
+    rownames(x) <- NULL
+  }
+  x
+}
+
+
 source("shared/analysis/analysis_column_map.R")
 source("shared/analysis/analysis_trial_detect.R")
 source("shared/analysis/analysis_yield_core.R")

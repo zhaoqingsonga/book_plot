@@ -1,6 +1,6 @@
 # =============================================================================
 # 模块: 株行记录本
-# 功能: 从种植计划中选择单株，生成株行种植记录本
+# 功能: 从单株数据升级株行，生成株行种植记录本
 # 流程: 上传 -> 维护 -> 生成记录本
 # =============================================================================
 
@@ -11,7 +11,7 @@ line_selection_ui <- function(id) {
     tabsetPanel(
       id = ns("line_tabs"),
 
-      # === 1. 上传株行数据 ===
+      # === 1. 上传单株数据 ===
       tabPanel("上传数据",
         value = "upload",
         icon = icon("upload"),
@@ -19,14 +19,13 @@ line_selection_ui <- function(id) {
         div(class = "tab-panel",
           h3(class = "panel-title",
             span(class = "icon", icon("upload")),
-            "上传株行材料清单"
+            "上传单株材料清单"
           ),
           p(
             span(strong("必填字段："), style = "color: #dc3545;"),
             span(
               code("name"), " - 材料名称； ",
-              code("sele"), " - 选择数（需 > 0）； ",
-              code("f"), " - 世代",
+              code("next_stage"), " - 下一阶段（默认 株行）",
               style = "font-size: 11px; color: #666; margin-left: 8px;"
             ),
             style = "font-size: 12px; margin-bottom: 5px;"
@@ -163,12 +162,8 @@ line_selection_ui <- function(id) {
                   div(class = "stat-label", "材料数量")
                 ),
                 div(class = "stat-item",
-                  div(class = "stat-value", textOutput(ns("stat_sele_sum"))),
-                  div(class = "stat-label", "总选择数")
-                ),
-                div(class = "stat-item",
-                  div(class = "stat-value", textOutput(ns("stat_sele_avg"))),
-                  div(class = "stat-label", "平均选择数")
+                  div(class = "stat-value", textOutput(ns("stat_upgrade_count"))),
+                  div(class = "stat-label", "待升级材料数")
                 )
               ),
 
@@ -200,7 +195,6 @@ line_selection_ui <- function(id) {
                 ),
                 selectizeInput(ns("view_exp"), "选择试验", choices = NULL, width = "100%"),
                 div(class = "button-group",
-                  actionButton(ns("btn_view_analyze"), "分析", icon = icon("chart-bar"), class = "btn-info btn-sm"),
                   downloadButton(ns("btn_view_download"), "下载", class = "btn-success btn-sm"),
                   actionButton(ns("btn_view_delete"), "删除", icon = icon("trash"), class = "btn-danger btn-sm"),
                   downloadButton(ns("btn_view_download_all"), "下载全部", class = "btn-warning btn-sm")
@@ -213,7 +207,6 @@ line_selection_ui <- function(id) {
       ),
 
     ),
-    shinyjs::hidden(downloadLink(ns("do_export"), "hidden"))
   )
 }
 
@@ -266,8 +259,8 @@ line_selection_server <- function(id) {
         # 清理列名（去除首尾空格）
         names(data) <- trimws(names(data))
 
-        # 检查必填字段（get_plant/get_line需要: name,Sele,f）
-        required_fields <- c("name", "sele", "f")
+        # 检查必填字段（get_line需要: name,next_stage）
+        required_fields <- c("name", "next_stage")
         missing_fields <- setdiff(required_fields, tolower(names(data)))
 
         # 同时检查大小写不敏感的情况
@@ -289,6 +282,7 @@ line_selection_server <- function(id) {
             title = "字段映射",
             p(strong("以下必填字段缺失，请选择Excel中对应的列进行映射：")),
             uiOutput(ns("field_mapping_ui")),
+            p(em("提示：next_stage默认值为'株行'")),
             easyClose = FALSE,
             footer = tagList(
               actionButton(ns("btn_confirm_mapping"), "确认映射", class = "btn-primary"),
@@ -301,8 +295,6 @@ line_selection_server <- function(id) {
           rv$missing_fields <- missing_fields
           rv$all_columns <- c("不映射（留空）", names(data))
         } else {
-          # 处理sele列
-          data <- processSeleColumn(data)
           rv$raw_data <- data
           shinyjs::html(ns("status"), paste("已加载", nrow(rv$raw_data), "行数据"))
         }
@@ -311,38 +303,13 @@ line_selection_server <- function(id) {
       })
     })
 
-    # 处理sele列的辅助函数
-    processSeleColumn <- function(data) {
-      target_idx <- which(tolower(names(data)) == "sele")
-      if (length(target_idx) > 0) {
-        target_col <- names(data)[target_idx[1]]
-        if (target_col != "sele") {
-          names(data)[target_idx[1]] <- "sele"
-          showNotification(paste("已将列'", target_col, "'重命名为'sele'"), type = "message")
-        }
-      } else {
-        select_idx <- which(tolower(names(data)) %in% c("选择数", "选择"))
-        if (length(select_idx) > 0) {
-          target_col <- names(data)[select_idx[1]]
-          data[["sele"]] <- data[[target_col]]
-          data[[target_col]] <- NULL
-          showNotification(paste("已将列'", target_col, "'重命名为'sele'"), type = "message")
-        } else {
-          data$sele <- 0
-          showNotification("未找到sele(选择数)列，已创建值为0的列", type = "warning")
-        }
-      }
-      data
-    }
-
     # 字段映射对话框内容
     output$field_mapping_ui <- renderUI({
       req(rv$missing_fields)
 
       field_labels <- list(
         name = "材料名称 *",
-        Sele = "选择数 *",
-        f = "世代 *"
+        next_stage = "下一阶段（默认'株行'）"
       )
 
       mapping_list <- lapply(rv$missing_fields, function(field) {
@@ -370,31 +337,33 @@ line_selection_server <- function(id) {
       req(rv$pending_data, rv$missing_fields)
 
       data <- rv$pending_data
-      mapping_success <- TRUE
 
-      for (field in rv$missing_fields) {
-        input_id <- paste0("map_", field)
-        selected <- input[[input_id]]
+      # name 必须映射
+      if ("name" %in% rv$missing_fields) {
+        selected <- input$map_name
+        if (is.null(selected) || selected == "不映射（留空）") {
+          showNotification("字段 name（材料名称）必须映射到Excel中的列", type = "error")
+          return()
+        }
+        names(data)[names(data) == selected] <- "name"
+      }
 
+      # next_stage 如果不映射则使用默认值 "株行"
+      if ("next_stage" %in% rv$missing_fields) {
+        selected <- input$map_next_stage
         if (!is.null(selected) && selected != "不映射（留空）") {
-          names(data)[names(data) == selected] <- field
+          names(data)[names(data) == selected] <- "next_stage"
         } else {
-          showNotification(paste("字段", field, "必须映射到Excel中的列"), type = "error")
-          mapping_success <- FALSE
-          break
+          data$next_stage <- "株行"
         }
       }
 
-      if (mapping_success) {
-        # 处理sele列
-        data <- processSeleColumn(data)
-        rv$raw_data <- data
-        rv$pending_data <- NULL
-        rv$missing_fields <- NULL
-        removeModal()
-        shinyjs::html(ns("status"), paste("已加载", nrow(rv$raw_data), "行数据"))
-        showNotification("字段映射成功", type = "message")
-      }
+      rv$raw_data <- data
+      rv$pending_data <- NULL
+      rv$missing_fields <- NULL
+      removeModal()
+      shinyjs::html(ns("status"), paste("已加载", nrow(rv$raw_data), "行数据"))
+      showNotification("字段映射成功", type = "message")
     })
 
     # 取消映射
@@ -409,15 +378,14 @@ line_selection_server <- function(id) {
     output$preview_table <- DT::renderDataTable({
       req(rv$raw_data)
       rv$raw_data
-    }, options = list(pageLength = 10, scrollX = TRUE, dom = 'frtip'))
+    }, options = list(pageLength = 10, lengthMenu = list(c(10, 25, 50, 100, -1), c("10", "25", "50", "100", "全部")), scrollX = TRUE, dom = 'lfrtip'))
 
     output$stats <- renderPrint({
       req(rv$raw_data)
       data <- rv$raw_data
       cat("数据行数:", nrow(data), "\n")
-      if ("sele" %in% names(data)) {
-        cat("总选择数:", sum(data$sele, na.rm = TRUE), "\n")
-        cat("平均选择数:", round(mean(data$sele, na.rm = TRUE), 2))
+      if ("next_stage" %in% names(data)) {
+        cat("待升级材料数:", sum(data$next_stage == "株行", na.rm = TRUE), "\n")
       }
     })
 
@@ -574,148 +542,9 @@ line_selection_server <- function(id) {
       })
     })
 
-    rv$analysis_result <- NULL
 
-    observeEvent(input$btn_view_analyze, {
-      req(rv$view_data)
-      df <- rv$view_data
 
-      showModal(modalDialog(
-        div(class="text-center p-5",
-          tags$div(class="spinner-border text-primary mb-3", role="status",
-            style="width:4rem;height:4rem;",
-            tags$span(class="visually-hidden", "分析中...")),
-          h5("正在执行分析管道..."),
-          p(class="text-muted", sprintf("%d 行", nrow(df))),
-          p(class="text-muted small", "选择概览 · 分布统计 · 后代行数 · 形态统计\n请耐心等待，分析完成后自动弹出结果")
-        ),
-        title = NULL, size = "m", easyClose = FALSE, footer = NULL))
 
-      shinyjs::delay(100, {
-        rv$analysis_result <- tryCatch({
-          run_analysis(df, "line_selection")
-        }, error = function(e) {
-          showNotification(paste("分析失败:", e$message), type = "error", duration = 5)
-          NULL
-        })
-
-        if (is.null(rv$analysis_result)) { removeModal(); return() }
-
-        removeModal()
-        showModal(modalDialog(
-          title = div(icon("leaf"), "株行数据分析"),
-          size = "xl", easyClose = TRUE, footer = modalButton("关闭"),
-          uiOutput(ns("analysis_modal_body"))))
-      })
-    })
-
-    output$analysis_modal_body <- renderUI({
-      req(rv$analysis_result)
-      result <- rv$analysis_result
-      trial_info <- result$trial_info
-
-      tabs <- list()
-
-      tabs$info <- tabPanel("分析信息", icon = icon("info-circle"),
-        div(class = "p-3",
-          tags$h5(paste("试验类型：", trial_info$label)),
-          tags$p(trial_info$desc),
-          lapply(result$messages, function(m) {
-            div(class = if(grepl("^⚠️", m)) "alert alert-warning" else "alert alert-info", m)
-          })
-        )
-      )
-
-      if (!is.null(result$tables$sele_overview)) {
-        tabs$sele <- tabPanel("选择概况", icon = icon("check-square"),
-          div(class = "p-3",
-            tags$h5("选择统计"),
-            renderDataTable({DT::datatable(result$tables$sele_overview,
-              options = list(pageLength = 10, lengthMenu = c(5, 10, 15, 20, 25, 50), dom = 'lftip'), rownames = FALSE, class = "compact")}),
-            if (!is.null(result$plots$sele_dist_chart)) tagList(
-              tags$hr(), renderPlot({ result$plots$sele_dist_chart }, height = 350)
-            ),
-            if (!is.null(result$tables$sele_dist)) tagList(
-              tags$hr(), tags$h5("选择数分布明细"),
-              renderDataTable({DT::datatable(result$tables$sele_dist,
-                options = list(pageLength = 10, lengthMenu = c(5, 10, 15, 20, 25, 50), dom = 'lftip'), rownames = FALSE, class = "compact")})
-            )
-          )
-        )
-      }
-
-      if (!is.null(result$tables$progeny_top)) {
-        tabs$progeny <- tabPanel("后代分析", icon = icon("list-ol"),
-          div(class = "p-3",
-            tags$h5("每材料后代行数 Top 20"),
-            renderDataTable({DT::datatable(result$tables$progeny_top,
-              options = list(pageLength = 20, lengthMenu = c(5, 10, 15, 20, 25, 50), dom = 'lftip'), rownames = FALSE, class = "compact")}),
-            if (!is.null(result$plots$progeny_chart)) tagList(
-              tags$hr(), renderPlot({ result$plots$progeny_chart }, height = 400)
-            )
-          )
-        )
-      }
-
-      if (!is.null(result$tables$morph_stats)) {
-        tabs$traits <- tabPanel("形态性状", icon = icon("table"),
-          div(class = "p-3",
-            tags$h5("形态性状统计"),
-            renderDataTable({DT::datatable(result$tables$morph_stats,
-              options = list(pageLength = 10, lengthMenu = c(5, 10, 15, 20, 25, 50), dom = 'lftip'), rownames = FALSE, class = "compact")})
-          )
-        )
-      }
-
-      tabs$export <- tabPanel("导出", icon = icon("download"),
-        div(class = "p-3", tags$h5("导出分析结果"),
-          actionButton(ns("btn_prepare_export"), "点击准备导出...", icon = icon("cog"), class = "btn-primary btn-lg"))
-      )
-
-      do.call(tabsetPanel, c(list(id = ns("analysis_tabs")), unname(tabs)))
-    })
-
-    rv$export_path <- NULL
-
-    observeEvent(input$btn_prepare_export, {
-      req(rv$analysis_result)
-      showModal(modalDialog(
-        div(class="text-center p-5",
-          tags$div(class="spinner-border text-primary mb-3", role="status",
-            style="width:3rem;height:3rem;",
-            tags$span(class="visually-hidden", "打包中...")),
-          h5("正在生成压缩包..."),
-          p(class="text-muted small", "PNG图表 + Excel + HTML + Markdown 报告")),
-        title = NULL, size = "s", easyClose = FALSE, footer = NULL))
-      shinyjs::delay(100, {
-        tmp <- tempfile(fileext = ".zip")
-        tryCatch({
-          build_analysis_zip(rv$analysis_result, tmp)
-          rv$export_path <- tmp
-          removeModal()
-          session$sendCustomMessage("trigger_download", list(id = ns("do_export")))
-        }, error = function(e) {
-          removeModal()
-          showNotification(paste("打包失败:", e$message), type = "error")
-        })
-      })
-    })
-
-    output$do_export <- downloadHandler(
-      filename = function() {
-        exp_name <- getExperimentFilenameLabel(
-          records = rv$records,
-          experiment_id = rv$view_exp_name,
-          default_name = "line_selection"
-        )
-        paste0("株行分析_", exp_name, ".zip")
-      },
-      content = function(file) {
-        req(rv$export_path)
-        file.copy(rv$export_path, file)
-      }
-    )
-    outputOptions(output, "do_export", suspendWhenHidden = FALSE)
 
     output$view_table <- renderFieldRecordTable(reactive(rv$view_data))
 
@@ -870,35 +699,18 @@ line_selection_server <- function(id) {
     output$material_preview <- DT::renderDataTable({
       req(rv$materials)
       rv$materials
-    }, options = list(pageLength = 10, scrollX = TRUE, dom = 'frtip'))
+    }, options = list(pageLength = 10, lengthMenu = list(c(10, 25, 50, 100, -1), c("10", "25", "50", "100", "全部")), scrollX = TRUE, dom = 'lfrtip'))
 
     output$stat_count <- renderText({
       req(rv$materials)
       nrow(rv$materials)
     })
 
-    output$stat_sele_sum <- renderText({
+    output$stat_upgrade_count <- renderText({
       req(rv$materials)
-      if ("sele" %in% names(rv$materials)) {
-        sum(rv$materials$sele, na.rm = TRUE)
+      if ("next_stage" %in% names(rv$materials)) {
+        sum(rv$materials$next_stage == "株行", na.rm = TRUE)
       } else 0
-    })
-
-    output$stat_sele_avg <- renderText({
-      req(rv$materials)
-      if ("sele" %in% names(rv$materials)) {
-        round(mean(rv$materials$sele, na.rm = TRUE), 2)
-      } else 0
-    })
-
-    output$gen_stats <- renderPrint({
-      req(rv$materials)
-      data <- rv$materials
-      cat("材料数量:", nrow(data), "\n")
-      if ("sele" %in% names(data)) {
-        cat("总选择数:", sum(data$sele, na.rm = TRUE), "\n")
-        cat("平均选择数:", round(mean(data$sele, na.rm = TRUE), 2))
-      }
     })
 
     observeEvent(input$btn_generate, {
@@ -969,21 +781,6 @@ line_selection_server <- function(id) {
         db_cols <- DB_MATERIAL_COLS
         origin <- origin[, !names(origin) %in% db_cols, drop = FALSE]
 
-        # 确保sele列是数值型
-        if ("sele" %in% names(origin)) {
-          origin$sele <- as.numeric(origin$sele)
-        }
-
-        # 筛选 sele > 0
-        if ("sele" %in% names(origin)) {
-          origin <- origin[origin$sele > 0, ]
-        }
-
-        # 检查筛选后是否有数据
-        if (nrow(origin) == 0) {
-          stop("筛选后没有数据，请检查sele列的值是否大于0")
-        }
-
         # 确保ma和pa列存在并填充默认值（处理NA和空字符串）
         if (!"ma" %in% names(origin)) {
           origin$ma <- "未知"
@@ -1005,7 +802,7 @@ line_selection_server <- function(id) {
           origin$f <- 1
         }
 
-        # 添加必要的列（get_plant需要）
+        # 添加必要的列（get_line需要）
         if (!"path" %in% names(origin)) {
           origin$path <- origin$name
         }
@@ -1013,7 +810,7 @@ line_selection_server <- function(id) {
           origin$process <- origin$name
         }
 
-        mydata <- origin |> soyplant::get_plant() |> soyplant::get_line()
+        mydata <- origin |> soyplant::get_line()
 
         if (nrow(mydata) == 0) {
           stop("get_line返回0行数据，请检查数据格式是否正确")

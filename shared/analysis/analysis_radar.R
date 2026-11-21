@@ -98,8 +98,8 @@ plot_radar_top <- function(df, top_n = 5, selected_names = NULL) {
   max_vals <- apply(norm_data[, avail_indicators, drop = FALSE], 2, max, na.rm = TRUE)
   min_vals <- apply(norm_data[, avail_indicators, drop = FALSE], 2, min, na.rm = TRUE)
 
-  fmsb_data <- rbind(max_vals, min_vals,
-    norm_data[, avail_indicators, drop = FALSE])
+  fmsb_data <- as.data.frame(rbind(max_vals, min_vals,
+    norm_data[, avail_indicators, drop = FALSE]))
   rownames(fmsb_data) <- c("最大值", "最小值", display_names)
 
   # 构建指标标签（含范围）

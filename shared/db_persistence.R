@@ -97,8 +97,24 @@ initDb <- function(con) {
     )
   ")
 
+  # 单株记录表
+  DBI::dbExecute(con, "
+    CREATE TABLE IF NOT EXISTS plant_records (
+      record_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      experiment_id TEXT NOT NULL UNIQUE,
+      source_id TEXT,
+      experiment_name TEXT NOT NULL,
+      total_rows REAL DEFAULT 0,
+      has_generated INTEGER DEFAULT 0,
+      raw_data TEXT,
+      generated_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  ")
+
   # 迁移：为已有表添加 raw_data 列（仅当列不存在时添加）
-  for (tbl in c("population_records", "line_selection_records", "yield_test_records")) {
+  for (tbl in c("population_records", "line_selection_records", "yield_test_records", "plant_records")) {
     existing_cols <- DBI::dbGetQuery(con, paste0("PRAGMA table_info(", tbl, ")"))$name
     if (!"raw_data" %in% existing_cols) {
       DBI::dbExecute(con, paste0("ALTER TABLE ", tbl, " ADD COLUMN raw_data TEXT"))
@@ -164,6 +180,26 @@ initDb <- function(con) {
     )
   ")
 
+  # 单株材料明细表
+  DBI::dbExecute(con, "
+    CREATE TABLE IF NOT EXISTS plant_materials (
+      material_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      experiment_id TEXT NOT NULL,
+      fieldid TEXT,
+      code TEXT,
+      ma TEXT,
+      pa TEXT,
+      stageid TEXT,
+      name TEXT,
+      rows REAL DEFAULT 0,
+      line_number TEXT,
+      rp INTEGER DEFAULT 1,
+      sele REAL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(experiment_id) REFERENCES plant_records(experiment_id) ON DELETE CASCADE
+    )
+  ")
+
   # 创建索引
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_pop_exp ON population_records(experiment_id)")
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_line_exp ON line_selection_records(experiment_id)")
@@ -171,6 +207,8 @@ initDb <- function(con) {
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_pop_mat_exp ON population_materials(experiment_id)")
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_line_mat_exp ON line_selection_materials(experiment_id)")
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_yield_mat_exp ON yield_test_materials(experiment_id)")
+  DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_plant_exp ON plant_records(experiment_id)")
+  DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_plant_mat_exp ON plant_materials(experiment_id)")
 
   # 广表：统一所有试验记录
   DBI::dbExecute(con, "
@@ -394,7 +432,7 @@ initDb <- function(con) {
     "created_at TEXT NOT NULL"
   )
 
-  for (tbl in c("population_field_records", "line_selection_field_records", "yield_test_field_records")) {
+  for (tbl in c("population_field_records", "line_selection_field_records", "yield_test_field_records", "plant_field_records")) {
     DBI::dbExecute(con, paste0("CREATE TABLE IF NOT EXISTS ", tbl, " (", field_record_schema, ")"))
   }
 
@@ -402,10 +440,11 @@ initDb <- function(con) {
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_pop_field_exp ON population_field_records(experiment_id)")
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_line_field_exp ON line_selection_field_records(experiment_id)")
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_yield_field_exp ON yield_test_field_records(experiment_id)")
+  DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_plant_field_exp ON plant_field_records(experiment_id)")
 
   # 列迁移：添加planting表的完整字段（仅当列不存在时添加）
   new_cols <- c("id", "user", "memo", "stage", "next_stage", "f", "process", "path", "source", "former_fieldid", "former_stageid", "treatment", "is_ck")
-  for (tbl in c("population_field_records", "line_selection_field_records", "yield_test_field_records")) {
+  for (tbl in c("population_field_records", "line_selection_field_records", "yield_test_field_records", "plant_field_records")) {
     existing_cols <- DBI::dbGetQuery(con, paste0("PRAGMA table_info(", tbl, ")"))$name
     for (col in new_cols) {
       if (!col %in% existing_cols) {
@@ -685,6 +724,100 @@ deleteYieldTestRecord <- function(experiment_id, db_path = defaultDbPath()) {
   DBI::dbExecute(con, "DELETE FROM yield_test_records WHERE experiment_id = ?", params = list(experiment_id))
 }
 
+# ========== 单株记录操作 ==========
+
+# 保存单株记录
+savePlantRecord <- function(experiment_name, materials_df, source_id = NULL, db_path = defaultDbPath()) {
+  con <- connectDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDb(con)
+
+  now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  exp_id <- generateExpId("PLANT")
+
+  # 将完整数据转为JSON存储
+  raw_json <- jsonlite::toJSON(materials_df, auto_unbox = TRUE, pretty = FALSE)
+  total_rows <- if ("rows" %in% names(materials_df)) sum(materials_df$rows, na.rm = TRUE) else nrow(materials_df)
+
+  # 根据source_id是否为NULL选择不同的SQL
+  if (is.null(source_id)) {
+    DBI::dbExecute(con,
+      "INSERT INTO plant_records (experiment_id, experiment_name, total_rows, has_generated, raw_data, created_at, updated_at)
+       VALUES (?, ?, ?, 0, ?, ?, ?)",
+      params = list(exp_id, experiment_name, total_rows, raw_json, now, now)
+    )
+  } else {
+    DBI::dbExecute(con,
+      "INSERT INTO plant_records (experiment_id, source_id, experiment_name, total_rows, has_generated, raw_data, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+      params = list(exp_id, source_id, experiment_name, total_rows, raw_json, now, now)
+    )
+  }
+
+  list(experiment_id = exp_id, experiment_name = experiment_name, total_rows = total_rows, record_count = nrow(materials_df))
+}
+
+# 获取单株记录列表
+listPlantRecords <- function(db_path = defaultDbPath()) {
+  con <- connectDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDb(con)
+  DBI::dbGetQuery(con, "SELECT * FROM plant_records ORDER BY created_at DESC")
+}
+
+# 获取单株材料明细
+getPlantMaterials <- function(experiment_id, db_path = defaultDbPath()) {
+  con <- connectDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDb(con)
+
+  # 从raw_data列读取JSON并解析
+  result <- DBI::dbGetQuery(con,
+    "SELECT raw_data FROM plant_records WHERE experiment_id = ?",
+    params = list(experiment_id)
+  )
+
+  if (nrow(result) == 0 || is.null(result$raw_data) || is.na(result$raw_data)) {
+    return(data.frame())
+  }
+
+  json_data <- result$raw_data[1]
+  materials <- jsonlite::fromJSON(json_data, simplifyDataFrame = TRUE)
+  materials
+}
+
+# 标记单株记录已生成
+markPlantGenerated <- function(experiment_id, db_path = defaultDbPath()) {
+  con <- connectDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDb(con)
+  now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  DBI::dbExecute(con,
+    "UPDATE plant_records SET has_generated = 1, generated_at = ?, updated_at = ? WHERE experiment_id = ?",
+    params = list(now, now, experiment_id)
+  )
+}
+
+# 重置单株记录生成状态
+resetPlantGenerated <- function(experiment_id, db_path = defaultDbPath()) {
+  con <- connectDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDb(con)
+  now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  DBI::dbExecute(con,
+    "UPDATE plant_records SET has_generated = 0, generated_at = NULL, updated_at = ? WHERE experiment_id = ?",
+    params = list(now, experiment_id)
+  )
+}
+
+# 删除单株记录
+deletePlantRecord <- function(experiment_id, db_path = defaultDbPath()) {
+  con <- connectDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDb(con)
+  DBI::dbExecute(con, "DELETE FROM plant_records WHERE experiment_id = ?", params = list(experiment_id))
+}
+
 # ========== 田试记录本表操作（planting + 88个性状）==========
 
 # 保存群体田试记录
@@ -894,6 +1027,72 @@ deleteYieldTestFieldRecord <- function(experiment_id, db_path = defaultDbPath())
   on.exit(DBI::dbDisconnect(con), add = TRUE)
   initDb(con)
   DBI::dbExecute(con, "DELETE FROM yield_test_field_records WHERE experiment_id = ?", params = list(experiment_id))
+}
+
+# 保存单株田试记录
+savePlantFieldRecord <- function(experiment_id, experiment_name, planting_df, db_path = defaultDbPath()) {
+  con <- connectDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDb(con)
+  now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  planting_df$experiment_id <- experiment_id
+  planting_df$experiment_name <- experiment_name
+  planting_df$created_at <- now
+
+  cols_to_keep <- FIELD_RECORD_COLS
+
+  cols_exist <- cols_to_keep[cols_to_keep %in% names(planting_df)]
+  df_to_save <- planting_df[, cols_exist, drop = FALSE]
+
+  DBI::dbWriteTable(con, "plant_field_records", df_to_save, append = TRUE)
+
+  list(experiment_id = experiment_id, record_count = nrow(planting_df))
+}
+
+# 获取单株田试记录
+getPlantFieldRecord <- function(experiment_id, db_path = defaultDbPath()) {
+  con <- connectDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDb(con)
+  DBI::dbGetQuery(con, "SELECT * FROM plant_field_records WHERE experiment_id = ? ORDER BY rowid", params = list(experiment_id))
+}
+
+# 删除单株田试记录
+deletePlantFieldRecord <- function(experiment_id, db_path = defaultDbPath()) {
+  con <- connectDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDb(con)
+  DBI::dbExecute(con, "DELETE FROM plant_field_records WHERE experiment_id = ?", params = list(experiment_id))
+}
+
+# 获取所有已生成的单株田试记录
+getAllPlantFieldRecords <- function(db_path = defaultDbPath()) {
+  con <- connectDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDb(con)
+
+  records <- DBI::dbGetQuery(con,
+    "SELECT experiment_id, experiment_name FROM plant_records WHERE has_generated = 1 ORDER BY generated_at DESC"
+  )
+
+  if (nrow(records) == 0) {
+    return(list())
+  }
+
+  result <- list()
+  for (i in 1:nrow(records)) {
+    exp_id <- records$experiment_id[i]
+    exp_name <- records$experiment_name[i]
+    field_data <- DBI::dbGetQuery(con,
+      "SELECT * FROM plant_field_records WHERE experiment_id = ? ORDER BY rowid",
+      params = list(exp_id)
+    )
+    if (nrow(field_data) > 0) {
+      result[[exp_name]] <- field_data
+    }
+  }
+
+  result
 }
 
 # ========== 广表操作（统一所有记录）==========

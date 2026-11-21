@@ -230,7 +230,7 @@ analyze_gge <- function(df, trial_info) {
         st_tbl[[cc]] <- round(as.numeric(st_tbl[[cc]]), 2)
       }
       st_tbl <- st_tbl[order(-st_tbl$平均亩产), , drop = FALSE]
-      rownames(st_tbl) <- NULL
+      st_tbl <- reset_rownames(st_tbl)
     }
     result$stability_table <- st_tbl
     # 稳定/不稳定表：拆分组合标签为 stageid + name

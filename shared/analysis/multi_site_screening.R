@@ -69,8 +69,7 @@ ms_screen_core <- function(df, pct, min_hit_rate, yield_col = "MuChan") {
     return(list(detail = data.frame(), summary = list(), hit_sets = list()))
   }
   detail <- do.call(rbind, ranked)
-  rownames(detail) <- NULL
-
+  detail <- reset_rownames(detail)
   # ---- ② 统计每个材料在多少个点入围 ----
   all_names <- unique(dat$name[dat$.is_ck == 0L])
   hit_n <- vapply(all_names, function(nm) {
@@ -100,8 +99,7 @@ ms_screen_core <- function(df, pct, min_hit_rate, yield_col = "MuChan") {
     stringsAsFactors = FALSE
   )
   detail_df <- detail_df[order(-detail_df$入围点数, -detail_df$跨点平均亩产), , drop = FALSE]
-  rownames(detail_df) <- NULL
-
+  detail_df <- reset_rownames(detail_df)
   list(
     detail = detail_df,
     hit_sets = hit,
@@ -153,8 +151,7 @@ analyze_multi_site_screening <- function(df,
   ok <- !is.na(df[[yield_col]]) & df[[yield_col]] > 0
   promoted <- df[ok & df$name %in% promoted_names, , drop = FALSE]
   promoted <- promoted[, setdiff(names(promoted), ".is_ck"), drop = FALSE]
-  rownames(promoted) <- NULL
-
+  promoted <- reset_rownames(promoted)
   list(
     promoted = promoted,
     detail   = core$detail,
@@ -215,6 +212,6 @@ ms_threshold_scan <- function(df,
   }
   if (!length(rows)) return(data.frame())
   out <- do.call(rbind, rows)
-  rownames(out) <- NULL
+  out <- reset_rownames(out)
   out
 }

@@ -744,7 +744,7 @@ summarize_field_note_coverage <- function(timeline_df, db_df, n_total = NULL,
   } else {
     NA_real_
   }
-  rownames(res) <- NULL
+  res <- reset_rownames(res)
   res
 }
 
@@ -854,7 +854,7 @@ build_field_eval_table <- function(export_data, field_notes, ck_variety = "中�
   # 亩产从高到低，无产量的排最后（radix 排序保证同产值的相对顺序稳定）
   y <- res[["亩产 (kg)"]]
   res <- res[order(-y, na.last = TRUE, method = "radix"), , drop = FALSE]
-  rownames(res) <- NULL
+  res <- reset_rownames(res)
   res
 }
 

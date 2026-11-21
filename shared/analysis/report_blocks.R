@@ -311,7 +311,7 @@ rpt_threshold_scan <- function(ed, thresholds = c(20, 30, 40, 50, 60, 70, 80, 10
       淘汰_无位次 = no_rank,
       stringsAsFactors = FALSE)
   }
-  out <- do.call(rbind, rows); rownames(out) <- NULL
+  out <- reset_rownames(do.call(rbind, rows))
   out
 }
 

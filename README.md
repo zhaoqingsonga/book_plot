@@ -7,10 +7,10 @@
 | 模块 | 说明 |
 |------|------|
 | 群体记录本 | 处理 F1-F7 群体数据，生成群体种植记录本 |
-| 株行记录本 | 从上代种植计划或产比数据中选择单株，生成株行记录本 |
+| 单株记录本 | 从群体数据中选择单株，生成单株记录本 |
+| 株行记录本 | 从单株数据升级株行，生成株行记录本 |
 | 产比记录本 | 处理杂交组合数据，生成初级产比及以上种植记录本 |
-| 试验管理 | 集中管理所有试验数据，支持上传、维护、查看 |
-| 分析 | 跑内置分析管线，出图表、数据表、Markdown/HTML/Excel |
+| 试验管理 | 集中管理所有试验数据，支持上传、维护、查看；点选试验后「分析」按钮出现，一键跑完整分析管线 |
 | E智导入 | 导入 E 智平台采集的质量性状数据 |
 | 其它试验 | 导入外部（区域试验）数据并单独分析 |
 
@@ -47,6 +47,7 @@ book_plot/
 │   ├── field_constants.R       # 字段常量
 │   ├── mod_experiments.R       # 试验管理模块
 │   ├── mod_line_selection.R    # 株行记录本模块
+│   ├── mod_plant.R             # 单株记录本模块
 │   ├── mod_population.R        # 群体记录本模块
 │   ├── mod_yield_test.R        # 产比记录本模块
 │   ├── mod_analysis.R          # 分析模块（Shiny 入口）
@@ -179,6 +180,7 @@ Rscript scripts/export_report_rules_md.R --check
 | 表 | 说明 |
 |---|---|
 | `population_field_records` | 群体田试记录（含 88 个性状字段） |
+| `plant_field_records` | 单株田试记录 |
 | `line_selection_field_records` | 株行田试记录 |
 | `yield_test_field_records` | 产比田试记录 |
 | `experiments` / `*_records` | 试验基本信息与上传原始数据 |

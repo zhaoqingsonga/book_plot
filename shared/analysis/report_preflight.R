@@ -82,8 +82,7 @@ rpt_triage_plots <- function(result, ctx, registry = RPT_PLOT_REGISTRY) {
   }
 
   out <- do.call(rbind, rows)
-  rownames(out) <- NULL
-
+  out <- reset_rownames(out)
   # ⑤ 管线出了图但登记表里没有 ⇒ 也得剔除，否则编号会漏
   extra <- setdiff(have_plots, registry$plot_key)
   if (length(extra) > 0) {
@@ -182,8 +181,7 @@ report_preflight <- function(result, ctx = NULL, meta = NULL,
   } else {
     do.call(rbind, trig)
   }
-  rownames(triggered) <- NULL
-
+  triggered <- reset_rownames(triggered)
   # ---- 注文按块挂载 ----
   # caveats  = 表/图下方的「注：」短句
   # statements= 贴在某个块旁边的整句披露（口径打架点、剔除说明等）

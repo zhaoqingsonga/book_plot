@@ -36,7 +36,8 @@ echo "=========================================="
 # 启动 Shiny 应用
 # host = "0.0.0.0" 允许局域网访问
 export PORT
-Rscript -e '
+# exec: 让 bash 被 R 替换，pm2 才能监控到真正的 R 进程并让 max_memory_restart 生效
+exec Rscript -e '
 options(shiny.host = "0.0.0.0")
 shiny::runApp(
   appDir = ".",

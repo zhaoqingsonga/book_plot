@@ -10,7 +10,7 @@
 | **分析管线** | `shared/analysis/` | 田间记录 → 统计/筛选/图表 → 数据表 + 报告 |
 | **报告生成器** | `shared/analysis/report_*.R` | 管线结果 + 人工叙述 → 试验报告 Markdown |
 
-三者**同源同口径**：Shiny「分析」标签页、`scripts/analyze_trial.R`（CLI）、
+两者**同源同口径**：`scripts/analyze_trial.R`（CLI）、
 `scripts/build_trial_report.R`（报告 CLI）走的是同一个 `analysis_run()`。
 
 > ⚠️ **全局铁律：产量数字一律来自管线，禁止手算。**
@@ -23,7 +23,8 @@
 | 类型 | 模块 | 数据来源 | 核心函数 |
 |------|------|----------|----------|
 | 群体记录本 | mod_population | 上代种植计划（群体） | get_population() → planting() |
-| 株行记录本 | mod_line_selection | 上代 planting 结果 | get_plant() → get_line() → planting() |
+| 单株记录本 | mod_plant | 群体数据 | get_plant() → planting() |
+| 株行记录本 | mod_line_selection | 单株 planting 结果 | get_line() → planting() |
 | 产比记录本 | mod_yield_test | 杂交组合数据 | get_primary() → planting() |
 
 ---
@@ -39,11 +40,13 @@ book_plot/
 │   ├── helpers.R               # 共享辅助函数（含 defaultDbPath()）
 │   ├── db_persistence.R        # SQLite 持久化（1434 行）
 │   ├── field_constants.R       # 字段常量
-│   ├── mod_experiments.R       # 试验管理模块
+│   ├── mod_experiments.R       # 试验管理模块（含集中分析入口）
 │   ├── mod_line_selection.R    # 株行记录本模块
+│   ├── mod_plant.R             # 单株记录本模块
 │   ├── mod_population.R        # 群体记录本模块
 │   ├── mod_yield_test.R        # 产比记录本模块
 │   ├── mod_analysis.R          # 分析模块（Shiny 入口 + Excel/HTML 导出）
+│   ├── mod_analysis_result.R   # 分析结果渲染（共享模块，按类型分派产比/群体/株行 tab）
 │   ├── mod_settings.R          # E智导入模块
 │   ├── mod_regional_import.R   # 其它试验导入模块
 │   ├── mod_other_analysis.R    # 其它试验分析模块

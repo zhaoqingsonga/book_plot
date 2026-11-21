@@ -97,6 +97,8 @@ experiments_ui <- function(id) {
                 icon("file-alt"), " 田间记录明细 ",
                 span(class = "badge bg-info ms-2", textOutput(ns("record_count")))
               ),
+              actionButton(ns("btn_analyze_exp"), "分析", icon = icon("chart-bar"),
+                          class = "btn btn-sm btn-info me-1", style = "display:none;"),
               actionButton(ns("btn_delete_exp"), "删除", icon = icon("trash"),
                           class = "btn btn-sm btn-danger", style = "display:none;")
             ),
@@ -447,6 +449,11 @@ experiments_server <- function(id) {
     # --- 当前选中的试验 ---
     selected_experiment <- reactiveVal(NULL)
 
+    # --- 分析状态 ---
+    analysis_result <- reactiveVal(NULL)
+    analysis_df <- reactiveVal(NULL)
+    analysis_label <- reactiveVal(NULL)
+
     # --- 输出: 试验计数 ---
     output$exp_count <- renderText({
       nrow(experiments_list())
@@ -548,8 +555,9 @@ experiments_server <- function(id) {
       exp_data$field_records <- field_records
       selected_experiment(exp_data)
 
-      # 显示删除按钮
+      # 显示删除/分析按钮
       session$sendCustomMessage("toggle_delete_btn", list(show = TRUE))
+      session$sendCustomMessage("toggle_analyze_btn", list(show = TRUE))
     })
 
     # --- 输出: 田间记录表格 ---
@@ -830,6 +838,7 @@ experiments_server <- function(id) {
           showNotification("删除成功", type = "message")
           selected_experiment(NULL)
           session$sendCustomMessage("toggle_delete_btn", list(show = FALSE))
+          session$sendCustomMessage("toggle_analyze_btn", list(show = FALSE))
           refresh_version(refresh_version() + 1)
 
         }, error = function(e) {
@@ -853,6 +862,7 @@ experiments_server <- function(id) {
       updateTextInput(session, "filter_search", value = "")
       selected_experiment(NULL)
       session$sendCustomMessage("toggle_delete_btn", list(show = FALSE))
+      session$sendCustomMessage("toggle_analyze_btn", list(show = FALSE))
       refresh_version(refresh_version() + 1)
     })
 
@@ -1040,6 +1050,32 @@ experiments_server <- function(id) {
     observeEvent(input$experiments_module_refresh, {
       refresh_version(refresh_version() + 1)
     })
+
+    # === 分析（融合自群体/株行/产比） ===
+    observeEvent(input$btn_analyze_exp, {
+      exp <- selected_experiment()
+      req(exp)
+      df <- tryCatch(analysis_load_trial(exp$experiment_id, exp$experiment_type, db_path()),
+        error = function(e) { showNotification(paste("载入失败:", e$message), type = "error", duration = 6); NULL })
+      req(df)
+      res <- tryCatch(run_analysis(df, exp$experiment_type),
+        error = function(e) { showNotification(paste("分析失败:", e$message), type = "error", duration = 8); NULL })
+      req(res)
+      analysis_df(df)
+      analysis_result(res)
+      analysis_label(exp$experiment_name)
+      showModal(modalDialog(
+        title = div(icon("chart-bar"), "试验数据分析"),
+        size = "xl", easyClose = TRUE, footer = modalButton("关闭"),
+        analysis_result_ui(ns)))
+    })
+
+    analysis_result_server(
+      input, output, session, ns,
+      result = reactive(analysis_result()),
+      raw_df = reactive(analysis_df()),
+      exp_label = reactive(analysis_label())
+    )
 
     # --- 返回刷新和重置按钮ID（供外部调用）---
     list(

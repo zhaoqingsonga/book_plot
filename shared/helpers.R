@@ -55,9 +55,15 @@ addTraitColumns <- function(df) {
 # 从试验名称中提取年份
 buildRecordFilters <- function(records) {
   names <- records$experiment_name
+  if (is.null(names) || length(names) == 0) {
+    return(list(years = setNames(character(0), character(0))))
+  }
   years <- regmatches(names, regexpr("\\d{4}", names))
   years <- as.integer(years)
   years <- sort(unique(years[!is.na(years)]), decreasing = TRUE)
+  if (length(years) == 0) {
+    return(list(years = setNames(character(0), character(0))))
+  }
   year_labels <- setNames(as.character(years), paste0(years, "年"))
   list(years = year_labels)
 }

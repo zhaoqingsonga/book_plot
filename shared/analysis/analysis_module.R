@@ -55,7 +55,7 @@ analysis_list_trials <- function(db_path = defaultDbPath()) {
                       module_type = character(), type_label = character(), n = integer()))
   }
   out <- do.call(rbind, rows)
-  rownames(out) <- NULL
+  out <- reset_rownames(out)
   out
 }
 
