@@ -273,7 +273,8 @@ upsertFieldTraitsBatch <- function(con, records_df, experiment_type, experiment_
   field_table <- switch(experiment_type,
     "population" = "population_field_records",
     "line_selection" = "line_selection_field_records",
-    "yield_test" = "yield_test_field_records"
+    "yield_test" = "yield_test_field_records",
+    "plant" = "plant_field_records"
   )
 
   if (is.null(field_table)) {
@@ -401,7 +402,8 @@ importTraitsFromExcel <- function(file, experiment_type = "auto", experiment_id 
     type_tables <- c(
       "population"    = "population_field_records",
       "line_selection" = "line_selection_field_records",
-      "yield_test"    = "yield_test_field_records"
+      "yield_test"    = "yield_test_field_records",
+      "plant"         = "plant_field_records"
     )
 
     valid_fids <- records_df$fieldid[!is.na(records_df$fieldid) & nchar(trimws(records_df$fieldid)) > 0]
@@ -412,7 +414,7 @@ importTraitsFromExcel <- function(file, experiment_type = "auto", experiment_id 
     # 批量查询各表中存在的 fieldid（分块防SQL参数过多）
     unique_fids <- unique(valid_fids)
     CHUNK_SIZE <- 500L
-    fid_type_map <- list(population = character(), line_selection = character(), yield_test = character())
+    fid_type_map <- list(population = character(), line_selection = character(), yield_test = character(), plant = character())
     n_chunks <- ceiling(length(unique_fids) / CHUNK_SIZE)
 
     for (c in seq_len(n_chunks)) {

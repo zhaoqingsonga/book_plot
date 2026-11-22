@@ -42,7 +42,8 @@ settings_ui <- function(id) {
                   "自动检测" = "auto",
                   "群体" = "population",
                   "株行" = "line_selection",
-                  "产比" = "yield_test"
+                  "产比" = "yield_test",
+                  "单株" = "plant"
                 ),
                 selected = "auto",
                 width = "100%"
