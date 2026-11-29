@@ -206,16 +206,19 @@ buildDesignplotUI <- function(){
                                                  downloadButton("plantPreviewDownloadData", "下载种植展示（xlsx）")
                                         )))),
                tabPanel("播种列表",
-                        mainPanel(
-                          h4("播种列表"),
-                          tags$p("播种表随当前地块自动对齐；与种植展示、田间布局图所选地块一致。", style = "font-size:12px;color:#6b7280;margin:0 0 8px 0;line-height:1.5;"),
-                          actionButton("refreshSowList", "刷新播种列表", class = "btn-default"),
-                          tags$div(style = "height:8px;"),
-                          selectInput("sow_table_select", "选择播种地块", choices = c("暂无播种表" = ""), selected = "", width = "100%"),
-                          uiOutput("sowIntegrityUi"),
-                          DT::dataTableOutput("mydf"),
-                          downloadButton("downloadSowListXlsx", "下载播种列表（xlsx）")
-                        )),
+                        fluidRow(column(12,
+                                        tags$div(style = "background:#ffffff;border:1px solid #dbe4ee;border-radius:12px;padding:14px 14px 10px 14px;box-shadow:0 2px 8px rgba(15,23,42,0.06);",
+                                                 h4("播种列表", style = "margin-top:0;margin-bottom:10px;"),
+                                                 tags$p("播种表随当前地块自动对齐；与种植展示、田间布局图所选地块一致。", style = "font-size:12px;color:#6b7280;margin:0 0 8px 0;line-height:1.5;"),
+                                                 fluidRow(
+                                                   column(9, actionButton("refreshSowList", "刷新播种列表", class = "btn-default")),
+                                                   column(3, tags$div(style = "text-align:right;", downloadButton("downloadSowListXlsx", "下载播种列表（xlsx）")))
+                                                 ),
+                                                 tags$div(style = "height:8px;"),
+                                                 selectInput("sow_table_select", "选择播种地块", choices = c("暂无播种表" = ""), selected = "", width = "100%"),
+                                                 uiOutput("sowIntegrityUi"),
+                                                 DT::dataTableOutput("mydf")
+                                        )))),
                tabPanel("田间布局图",
                         fluidRow(column(12,
                                         tags$div(style = "background:#ffffff;border:1px solid #dbe4ee;border-radius:12px;padding:14px 14px 10px 14px;box-shadow:0 2px 8px rgba(15,23,42,0.06);",

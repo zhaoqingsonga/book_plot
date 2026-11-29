@@ -15,7 +15,7 @@ connectDesignplotDb <- function(db_path = defaultSqlitePath()) {
 }
 
 # ---- 数据库 schema 版本常量 ----
-SCHEMA_VERSION <- 5L
+SCHEMA_VERSION <- 9L
 
 # ---- 获取/设置 schema 版本（内存缓存）----
 .schema_version_cache <- NULL
@@ -306,6 +306,98 @@ initDesignplotDb <- function(con) {
   # snapshot gzip 在 savePlantingSnapshot 中强制生效。
   if (current_ver < 6L) {
     setSchemaVersion(con, 6L)
+  }
+
+  # v7: 排布"可复算"改造（阶段1）——补齐 designPlot() 的 12 个参数 + 材料清单表
+  #
+  # 背景：plan_slots / plant_assignments 两表体积占库 85%+，而这些内容
+  # 全部可以从"参数 + 材料清单"重新算出。本版本先把复算所需的参数存全，
+  # 暂不改变任何写入行为（plan_slots 照旧写），用于后续双轨对账。
+  #
+  # designPlot() 的 12 个参数对照：
+  #   blocks           -> 新增 blocks          （原先只能从 bridge_layout 拆）
+  #   y                -> 新增 total_cols      （原先只能从 field_layout 拆）
+  #   bridges          -> 已有 field_layout 系列 bridge_layout
+  #   ww               -> 已有（缺列！见下）
+  #   w                -> 已有 row_gap
+  #   protected_columns-> 新增 protect_cols
+  #   protected_blocks -> 新增 protect_blocks
+  #   water_columns    -> 可从 field_layout 拆（保留冗余列便于复算）
+  #   lane_columns     -> 可从 field_layout 拆（同上）
+  #   p_a              -> 新增 no_plant_params
+  #   design_from_left -> 已有 design_from_left（v7 起值才是正确的）
+  #   subg             -> 已有 group_rows
+  if (current_ver < 7L) {
+    pr_info <- DBI::dbGetQuery(con, "PRAGMA table_info(plan_runs)")
+    pr_cols <- tolower(as.character(pr_info$name))
+
+    add_col <- function(name, type) {
+      if (!(tolower(name) %in% pr_cols)) {
+        DBI::dbExecute(con, sprintf("ALTER TABLE plan_runs ADD COLUMN %s %s", name, type))
+      }
+    }
+    add_col("blocks", "INTEGER")             # 区组数 = blocks
+    add_col("total_cols", "INTEGER")         # 总列数 = y
+    add_col("protect_cols", "TEXT")          # protected_columns，逗号分隔
+    add_col("protect_blocks", "TEXT")        # protected_blocks，逗号分隔
+    add_col("no_plant_params", "TEXT")       # p_a 原样，逗号分隔
+    add_col("ww", "REAL")                    # 横向观察道宽度
+    add_col("water_cols", "TEXT")            # water_columns，逗号分隔
+    add_col("lane_cols", "TEXT")             # lane_columns，逗号分隔
+    add_col("plant_start_pos", "TEXT")       # 种植起始位置
+    add_col("plant_end_pos", "TEXT")         # 种植终止位置
+    add_col("seed_list_json", "TEXT")        # 材料清单 JSON（冗余，便于人工核对）
+    # 实际排布方向：排布算完后由 designPlot() 的真实入参回写，而非 UI 输入的原始值。
+    # 背景（2026-11-28 核查）：design_from_left 列历史值不可靠——
+    #   全库 42 行存 0、317 行存 1，但用 plant_slots 反推，
+    #   dfl=0 与 dfl=1 的排布实际都是"从右"（序号1在右端）。
+    #   4/27 与 5/15 同日存在 0/1 混合，说明历史上有多条写入路径。
+    # 因此复算排布必须以本列为准，不能信 design_from_left。
+    add_col("actual_direction", "TEXT")      # 'left' / 'right'
+
+    # 材料清单表：复算 plant_assignments 的唯一依据
+    # 每个 plan 每行 = 一种材料（含其行数与顺序），比 plant_assignments 小 1~2 个数量级
+    DBI::dbExecute(con, "
+      CREATE TABLE IF NOT EXISTS plan_materials (
+        material_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        plan_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        material_name TEXT NOT NULL,
+        rows REAL NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(plan_id) REFERENCES plan_runs(plan_id) ON DELETE CASCADE,
+        UNIQUE(plan_id, seq)
+      )
+    ")
+    DBI::dbExecute(con, "
+      CREATE INDEX IF NOT EXISTS idx_plan_materials_plan
+      ON plan_materials(plan_id, seq)
+    ")
+    setSchemaVersion(con, 7L)
+  }
+
+  # v8: 追加 actual_direction（实际排布方向）
+  # v7 已经建过表的情况：上面 if (current_ver < 7L) 整块会被跳过，
+  # 所以新列必须单独在一个版本分支里补，否则已迁到 v7 的库拿不到这一列。
+  if (current_ver < 8L) {
+    pr_info8 <- DBI::dbGetQuery(con, "PRAGMA table_info(plan_runs)")
+    pr_cols8 <- tolower(as.character(pr_info8$name))
+    if (!("actual_direction" %in% pr_cols8)) {
+      DBI::dbExecute(con, "ALTER TABLE plan_runs ADD COLUMN actual_direction TEXT")
+    }
+    setSchemaVersion(con, 8L)
+  }
+
+  # v9: field_models 增加「年份」列，用于按年份分组管理地块
+  if (current_ver < 9L) {
+    fm_info <- DBI::dbGetQuery(con, "PRAGMA table_info(field_models)")
+    fm_cols <- tolower(as.character(fm_info$name))
+    if (!("year" %in% fm_cols)) {
+      DBI::dbExecute(con, "ALTER TABLE field_models ADD COLUMN year TEXT")
+    }
+    # 回填：存量地块按创建年份补齐（created_at 为 YYYY-MM-DD HH:MM:SS）
+    DBI::dbExecute(con, "UPDATE field_models SET year = substr(created_at, 1, 4) WHERE year IS NULL OR year = ''")
+    setSchemaVersion(con, 9L)
   }
 }
 
@@ -790,18 +882,25 @@ savePlantTable <- function(field_name, plan_matrix, db_path = defaultSqlitePath(
 }
 
 listPlantTables <- function(db_path = defaultSqlitePath()) {
-  if (!file.exists(db_path)) return(data.frame(table_name = character(), field_name = character(), stringsAsFactors = FALSE))
+  empty_df <- data.frame(table_name = character(), field_name = character(), year = character(), stringsAsFactors = FALSE)
+  if (!file.exists(db_path)) return(empty_df)
   con <- connectDesignplotDb(db_path)
   on.exit(DBI::dbDisconnect(con), add = TRUE)
   initDesignplotDb(con)
   names_df <- DBI::dbGetQuery(con,
     "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%.plant' ORDER BY name")
-  if (!is.data.frame(names_df) || nrow(names_df) == 0) {
-    return(data.frame(table_name = character(), field_name = character(), stringsAsFactors = FALSE))
-  }
+  if (!is.data.frame(names_df) || nrow(names_df) == 0) return(empty_df)
   table_name <- as.character(names_df$name)
   field_name <- sub("\\.plant$", "", table_name)
-  data.frame(table_name = table_name, field_name = field_name, stringsAsFactors = FALSE)
+  out <- data.frame(table_name = table_name, field_name = field_name, stringsAsFactors = FALSE)
+  models <- listFieldModels(db_path)
+  if (is.data.frame(models) && nrow(models) > 0 && "year" %in% names(models)) {
+    out <- merge(out, models[, c("field_name", "year"), drop = FALSE], by = "field_name", all.x = TRUE, sort = FALSE)
+    out$year <- as.character(out$year)
+  } else {
+    out$year <- NA_character_
+  }
+  out[, c("table_name", "field_name", "year"), drop = FALSE]
 }
 
 readPlantTable <- function(table_name, db_path = defaultSqlitePath()) {
@@ -966,17 +1065,24 @@ saveSowTable <- function(field_name, sow_data, db_path = defaultSqlitePath()) {
 }
 
 listSowTables <- function(db_path = defaultSqlitePath()) {
-  if (!file.exists(db_path)) return(data.frame(table_name = character(), field_name = character(), stringsAsFactors = FALSE))
+  empty_df <- data.frame(table_name = character(), field_name = character(), year = character(), stringsAsFactors = FALSE)
+  if (!file.exists(db_path)) return(empty_df)
   con <- connectDesignplotDb(db_path)
   on.exit(DBI::dbDisconnect(con), add = TRUE)
   initDesignplotDb(con)
   names_df <- DBI::dbGetQuery(con, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%.sow' ORDER BY name")
-  if (!is.data.frame(names_df) || nrow(names_df) == 0) {
-    return(data.frame(table_name = character(), field_name = character(), stringsAsFactors = FALSE))
-  }
+  if (!is.data.frame(names_df) || nrow(names_df) == 0) return(empty_df)
   table_name <- as.character(names_df$name)
   field_name <- sub("\\.sow$", "", table_name)
-  data.frame(table_name = table_name, field_name = field_name, stringsAsFactors = FALSE)
+  out <- data.frame(table_name = table_name, field_name = field_name, stringsAsFactors = FALSE)
+  models <- listFieldModels(db_path)
+  if (is.data.frame(models) && nrow(models) > 0 && "year" %in% names(models)) {
+    out <- merge(out, models[, c("field_name", "year"), drop = FALSE], by = "field_name", all.x = TRUE, sort = FALSE)
+    out$year <- as.character(out$year)
+  } else {
+    out$year <- NA_character_
+  }
+  out[, c("table_name", "field_name", "year"), drop = FALSE]
 }
 
 readSowTable <- function(table_name, db_path = defaultSqlitePath()) {
@@ -1029,6 +1135,18 @@ getFieldModel <- function(field_name, db_path = defaultSqlitePath()) {
   df <- DBI::dbGetQuery(con, "SELECT * FROM field_models WHERE field_name = ? LIMIT 1", params = list(trimws(field_name)))
   if (!is.data.frame(df) || nrow(df) == 0) return(NULL)
   as.list(df[1, , drop = FALSE])
+}
+
+setFieldModelYear <- function(field_name, year, db_path = defaultSqlitePath()) {
+  if (is.null(field_name) || !nzchar(trimws(field_name))) stop("地块名不能为空")
+  year <- trimws(as.character(year))
+  if (!grepl("^[0-9]{4}$", year)) stop("年份必须为 4 位数字")
+  con <- connectDesignplotDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  initDesignplotDb(con)
+  DBI::dbExecute(con, "UPDATE field_models SET year = ? WHERE field_name = ?",
+                 params = list(year, trimws(field_name)))
+  invisible(year)
 }
 
 .saveFieldModelImpl <- function(con, model_name, model_data, now) {
@@ -1206,17 +1324,68 @@ savePlanToSqlite <- function(plan_matrix, experiment_name, db_path = defaultSqli
   initDesignplotDb(con)
   created_at <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
   slots <- extractPlanSlots(plan_matrix)
+
+  # 逗号分隔向量 <-> 文本（空向量存 NA，避免 "" 与"空"混淆）
+  .vec_to_text <- function(x) {
+    if (is.null(x) || length(x) == 0) return(NA_character_)
+    paste(as.character(x), collapse = ",")
+  }
+
   DBI::dbWithTransaction(con, {
     DBI::dbExecute(con, "DELETE FROM plant_assignments WHERE plan_id = ?", params = list(plan_id))
     DBI::dbExecute(con, "DELETE FROM plan_slots WHERE plan_id = ?", params = list(plan_id))
+    DBI::dbExecute(con, "DELETE FROM plan_materials WHERE plan_id = ?", params = list(plan_id))
     DBI::dbExecute(con, "DELETE FROM plan_runs WHERE plan_id = ?", params = list(plan_id))
     DBI::dbExecute(con,
-        "INSERT INTO plan_runs(plan_id, experiment_name, source_param_file, field_length, field_layout, bridge_layout, row_gap, group_rows, design_from_left, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        params = list(plan_id, experiment_name, metadata$source_param_file %||% NA_character_,
-                      metadata$field_length %||% NA_real_, metadata$field_layout %||% NA_character_,
-                      metadata$bridge_layout %||% NA_character_, metadata$row_gap %||% NA_real_,
-                      metadata$group_rows %||% NA_integer_,
-                      as.integer(isTRUE(metadata$design_from_left)), created_at))
+        paste0("INSERT INTO plan_runs(plan_id, experiment_name, source_param_file, field_length, ",
+               "field_layout, bridge_layout, row_gap, group_rows, design_from_left, created_at, ",
+               "blocks, total_cols, protect_cols, protect_blocks, no_plant_params, ww, ",
+               "water_cols, lane_cols, plant_start_pos, plant_end_pos, seed_list_json, actual_direction) ",
+               "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+        params = list(
+          plan_id, experiment_name,
+          metadata$source_param_file %||% NA_character_,
+          metadata$field_length %||% NA_real_,
+          metadata$field_layout %||% NA_character_,
+          metadata$bridge_layout %||% NA_character_,
+          metadata$row_gap %||% NA_real_,
+          metadata$group_rows %||% NA_integer_,
+          as.integer(isTRUE(metadata$design_from_left)),
+          created_at,
+          if (is.null(metadata$blocks)) NA_integer_ else as.integer(metadata$blocks),
+          if (is.null(metadata$total_cols)) NA_integer_ else as.integer(metadata$total_cols),
+          .vec_to_text(metadata$protected_columns),
+          .vec_to_text(metadata$protected_blocks),
+          .vec_to_text(metadata$no_plant_params),
+          if (is.null(metadata$ww)) NA_real_ else as.numeric(metadata$ww),
+          .vec_to_text(metadata$water_columns),
+          .vec_to_text(metadata$lane_columns),
+          metadata$plant_start_pos %||% NA_character_,
+          metadata$plant_end_pos %||% NA_character_,
+          metadata$seed_list_json %||% NA_character_,
+          # actual_direction 由真实参与 designPlot() 的入参决定，不是 UI 原值
+          if (is.null(metadata$actual_direction)) NA_character_
+          else if (isTRUE(metadata$actual_direction == "left")) "left" else "right"
+        ))
+
+    # 材料清单（供后续复算 plant_assignments 用）
+    seeds <- metadata$seed_list
+    if (is.data.frame(seeds) && nrow(seeds) > 0) {
+      mat_df <- data.frame(
+        plan_id = plan_id,
+        seq = seq_len(nrow(seeds)),
+        material_name = as.character(seeds[[2]]),
+        rows = suppressWarnings(as.numeric(seeds[[3]])),
+        created_at = created_at,
+        stringsAsFactors = FALSE
+      )
+      mat_df <- mat_df[!is.na(mat_df$rows) & mat_df$rows > 0, , drop = FALSE]
+      if (nrow(mat_df) > 0) {
+        mat_df$seq <- seq_len(nrow(mat_df))
+        DBI::dbWriteTable(con, "plan_materials", mat_df, append = TRUE)
+      }
+    }
+
     if (nrow(slots) > 0) {
       slots$plan_id <- plan_id
       slots$created_at <- created_at

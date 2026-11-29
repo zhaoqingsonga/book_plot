@@ -193,6 +193,15 @@ buildDesignplotServer <- function(input, output, session) {
   # 元数据与默认值
   # ===========================================================================
   buildPersistenceMeta <- reactive({
+    # designPlot() 共 12 个参数，这里全部落库，供后续"实时复算排布"使用（schema v7）
+    # 注意：本 reactive 定义在文件前部，w_c / experimentSeedList 定义在后面。
+    # R 的 reactive 求值发生在运行时，那时它们已存在，所以 tryCatch 包住即可。
+    wc <- tryCatch(w_c(), error = function(e) NULL)
+    parsed <- tryCatch(
+      parseDesignInputParams(input$protected_blocks, input$p_a),
+      error = function(e) NULL
+    )
+    bridges_vec <- tryCatch(modibridges(input$bridges), error = function(e) NULL)
     list(
       source_param_file = NA_character_,
       field_length = NA_real_,
@@ -202,7 +211,24 @@ buildDesignplotServer <- function(input, output, session) {
       group_rows = input$subg,
       plant_start_pos = input$experimentPlantStartPos,
       plant_end_pos = input$experimentPlantEndPos,
-      design_from_left = identical(input$design_from_left, "TRUE")
+      design_from_left = isTRUE(input$design_from_left),
+      # ---- v7 新增：复算所需的完整参数 ----
+      blocks = if (is.null(bridges_vec)) NA_integer_ else length(bridges_vec),
+      total_cols = if (is.null(wc)) NA_integer_ else wc$total_cols,
+      protected_columns = if (is.null(wc)) NULL else wc$protect_cols,
+      water_columns = if (is.null(wc)) NULL else wc$water_cols,
+      lane_columns = if (is.null(wc)) NULL else wc$lane_cols,
+      protected_blocks = if (is.null(parsed)) NULL else parsed$protected_blocks,
+      no_plant_params = if (is.null(parsed)) NULL else parsed$p_a,
+      ww = input$ww,
+      # 实际排布方向：取 datasetInput() 里真正传给 designPlot() 的那个值。
+      # 不能直接用 input$design_from_left——历史库证明该字段与实际排布方向不符。
+      actual_direction = tryCatch({
+        # 与 datasetInput() 中完全相同的表达式，保证与实际算出的排布一致
+        if (isTRUE(input$design_from_left)) "left" else "right"
+      }, error = function(e) NA_character_),
+      # 材料清单（makelist 的输出：number / result / ...）供复算 plant_assignments
+      seed_list = tryCatch(experimentSeedList(), error = function(e) NULL)
     )
   })
 
@@ -298,6 +324,23 @@ buildDesignplotServer <- function(input, output, session) {
   # ===========================================================================
   # 统一「当前种植地块」：种植展示 / 种植试验 / 播种列表 / 田间布局图 四下拉同步
   # ===========================================================================
+  # 把地块/播种表按「年份」分组，返回 optgroup 形式的 choices（named list of named vectors）
+  yearGroupedChoices <- function(df, value_col, label_col) {
+    if (!is.data.frame(df) || nrow(df) == 0) return(stats::setNames(character(0), character(0)))
+    vals <- as.character(df[[value_col]])
+    labs <- as.character(df[[label_col]])
+    yr <- if ("year" %in% names(df)) as.character(df$year) else rep(NA_character_, nrow(df))
+    yr <- ifelse(is.na(yr) | !nzchar(yr), "未分类", yr)
+    year_groups <- sort(unique(yr[yr != "未分类"]), decreasing = TRUE)
+    if ("未分类" %in% yr) year_groups <- c(year_groups, "未分类")
+    out <- lapply(year_groups, function(g) {
+      idx <- which(yr == g)
+      stats::setNames(vals[idx], labs[idx])
+    })
+    names(out) <- ifelse(year_groups == "未分类", "未分类", paste0(year_groups, "年"))
+    out
+  }
+
   pushUnifiedPlantSelects <- function(plant_table_name, tables_df, sow_df) {
     session <- getDefaultReactiveDomain()
     unifiedPlantSelectBusy(TRUE)
@@ -312,17 +355,17 @@ buildDesignplotServer <- function(input, output, session) {
     valid_plants <- as.character(tables_df$table_name)
     p <- trimws(as.character(plant_table_name))
     if (!nzchar(p) || !(p %in% valid_plants)) p <- valid_plants[1]
-    plant_choices <- stats::setNames(valid_plants, valid_plants)
+    plant_choices <- yearGroupedChoices(tables_df, "table_name", "field_name")
     updateSelectInput(session, "plant_table_select", choices = plant_choices, selected = p)
     updateSelectInput(session, "experimentPlantTableSelect", choices = plant_choices, selected = p)
     field_name <- {
       row_hit <- match(p, tables_df$table_name)
       if (!is.na(row_hit)) as.character(tables_df$field_name[row_hit]) else sub("\\.plant$", "", p)
     }
-    layout_choices <- stats::setNames(as.character(tables_df$field_name), as.character(tables_df$field_name))
+    layout_choices <- yearGroupedChoices(tables_df, "field_name", "field_name")
     updateSelectInput(session, "layout_field_select", choices = layout_choices, selected = field_name)
     if (is.data.frame(sow_df) && nrow(sow_df) > 0) {
-      sow_choices <- stats::setNames(as.character(sow_df$table_name), as.character(sow_df$field_name))
+      sow_choices <- yearGroupedChoices(sow_df, "table_name", "field_name")
       sow_match <- as.character(sow_df$table_name)[as.character(sow_df$field_name) == field_name]
       sow_sel <- if (length(sow_match) >= 1L) sow_match[1] else as.character(sow_df$table_name[1])
       updateSelectInput(session, "sow_table_select", choices = sow_choices, selected = sow_sel)
@@ -488,10 +531,13 @@ buildDesignplotServer <- function(input, output, session) {
 
   observeEvent(input$generatePlantField, {
     target_name <- createPlantTableName(currentFieldModelName())
+    this_year <- as.integer(format(Sys.Date(), "%Y"))
+    year_choices <- as.character(seq(this_year, this_year - 20))
     showModal(modalDialog(
       title = "确认生成种植地块",
       tags$p(paste0("将把当前规划写入【", target_name, "】。"), style = "margin:0 0 6px 0;"),
       tags$p("同时会重置该地块的防重复锁（允许同一试验再次种植）。", style = "margin:0;color:#b91c1c;"),
+      selectInput("newPlantYear", "地块年份", choices = year_choices, selected = as.character(this_year)),
       footer = tagList(modalButton("取消"), actionButton("confirmGeneratePlantField", "确认生成", class = "btn-warning")),
       easyClose = TRUE
     ))
@@ -500,6 +546,12 @@ buildDesignplotServer <- function(input, output, session) {
   observeEvent(input$confirmGeneratePlantField, {
     tryCatch({
       removeModal()
+      plant_year <- if (length(input$newPlantYear) == 1L && nzchar(trimws(as.character(input$newPlantYear)))) {
+        trimws(as.character(input$newPlantYear))
+      } else {
+        format(Sys.Date(), "%Y")
+      }
+      setFieldModelYear(currentFieldModelName(), plant_year, sqlite_db_path)
       save_result <- savePlantTable(field_name = currentFieldModelName(), plan_matrix = datasetInput(), db_path = sqlite_db_path)
       clearExperimentPlantRunByTable(save_result$table_name, sqlite_db_path)
       clearSowTableByPlantTable(save_result$table_name, sqlite_db_path)
@@ -747,7 +799,10 @@ buildDesignplotServer <- function(input, output, session) {
       water_columns <- w_c()$water_cols
       lane_columns <- w_c()$lane_cols
       p_a <- parsed_params$p_a
-      design_from_left <- identical(input$design_from_left, "TRUE")
+      # 注意：radioButtons(choices=list("从左"=TRUE,"从右"=FALSE)) 传过来的是 logical，
+      # 早期写成 identical(input$design_from_left, "TRUE") 恒为 FALSE，
+      # 导致"从左/从右"永远走同一分支（2026-11-28 修复）。
+      design_from_left <- isTRUE(input$design_from_left)
       result <- designPlot(
         blocks, y, bridges, ww, w,
         protected_columns, protected_blocks,
@@ -807,7 +862,7 @@ buildDesignplotServer <- function(input, output, session) {
       protect_strip = input$protected_blocks, cross_path_width = input$ww,
       row_gap = input$w, group_rows = input$subg,
       plant_start_pos = input$experimentPlantStartPos, plant_end_pos = input$experimentPlantEndPos,
-      plan_left = identical(input$design_from_left, "TRUE")
+      plan_left = isTRUE(input$design_from_left)
     )
   })
 
@@ -980,7 +1035,7 @@ buildDesignplotServer <- function(input, output, session) {
         return(isTRUE(as.logical(model$plan_left)))
       }
     }
-    identical(input$design_from_left, "TRUE")
+    isTRUE(input$design_from_left)
   })
 
   selectedSowTableName <- reactive({
@@ -1799,7 +1854,7 @@ buildDesignplotServer <- function(input, output, session) {
     buildSimpleDisplayMatrix(
       datasetSelected(),
       datasetInput(),
-      design_from_left = identical(input$design_from_left, "TRUE")
+      design_from_left = isTRUE(input$design_from_left)
     )
   })
 
@@ -2025,7 +2080,7 @@ buildDesignplotServer <- function(input, output, session) {
   output$sta <- DT::renderDataTable(DT::datatable({ datasetStats() }, options = list(pageLength = 5, lengthMenu = DT_PAGE_MENU), class = "compact"))
   contents <- reactive({ req(input$file1); read.xlsx(input$file1$datapath, 1) })
   output$contents <- DT::renderDataTable(DT::datatable({ contents() }, options = list(pageLength = 5, lengthMenu = c(5, 10, 100, 1000, 10000)), class = "compact"))
-  output$mydf <- DT::renderDataTable(DT::datatable({ currentSowData() }, options = list(pageLength = 5, lengthMenu = c(5, 15, 30, 100, 1000)), class = "compact"))
+  output$mydf <- DT::renderDataTable(DT::datatable({ currentSowData() }, options = list(pageLength = 5, lengthMenu = c(5, 15, 30, 100, 1000), scrollX = TRUE, autoWidth = TRUE), class = "compact"))
   output$selectedPlantPlotPreview <- DT::renderDataTable({
     preview_mat <- currentPlantPreviewDisplayMatrix()
     validate(need(!is.null(preview_mat) && is.matrix(preview_mat) && ncol(preview_mat) > 0, "暂无可预览的种植地块"))
