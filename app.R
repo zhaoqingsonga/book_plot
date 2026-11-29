@@ -46,13 +46,13 @@ source("shared/import_regional.R")
 source("shared/mod_regional_import.R")
 source("shared/mod_other_analysis.R")
 
-# 田间种植设计模块已拆分为独立软件「田间试验种植规划系统」，本系统不再加载。
-# source("shared/designplot/constants.R")
-# source("shared/designplot/sqlite_persistence.R")
-# source("shared/designplot/parsers.R")
-# source("shared/designplot/core_design.R")
-# source("shared/designplot/app_ui.R", local = TRUE)
-# source("shared/designplot/app_server.R", local = TRUE)
+# 田间种植设计模块（2026-11-29 恢复加载，库仍用 data/field_book.sqlite）
+source("shared/designplot/constants.R")
+source("shared/designplot/sqlite_persistence.R")
+source("shared/designplot/parsers.R")
+source("shared/designplot/core_design.R")
+source("shared/designplot/app_ui.R", local = TRUE)
+source("shared/designplot/app_server.R", local = TRUE)
 
 # Bootstrap 5 主题（主色、圆角、字体与自定义样式中的 var(--bs-*) 对齐）
 fb_theme <- bs_theme(
@@ -110,8 +110,12 @@ ui <- navbarPage(
     experiments_ui("exp_mod")
   ),
 
-  # === 5. 田间种植 ===
-  # 已移至独立软件「田间试验种植规划系统」，本系统不再内置该入口。
+  # === 5. 田间种植（2026-11-29 恢复入口）===
+  tabPanel(
+    "田间种植",
+    icon = icon("seedling"),
+    buildDesignplotUI()
+  ),
 
   # === 6. E智导入 ===
   tabPanel(
@@ -236,7 +240,7 @@ server <- function(input, output, session) {
   yield_test_server("yield_mod")
   settings_server("settings_mod")
   regional_import_server("regional_import")
-  # buildDesignplotServer(input, output, session)  # 已拆分至独立软件
+  buildDesignplotServer(input, output, session)
 
   # 中转：mod_experiments 导入成功后向 designplot 发送的 refresh 消息，
   # 由于 session 隔离，mod_experiments 的 session 无法直接刷新 designplot 的 UI。
