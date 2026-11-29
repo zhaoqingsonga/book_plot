@@ -211,7 +211,7 @@ buildDesignplotServer <- function(input, output, session) {
       group_rows = input$subg,
       plant_start_pos = input$experimentPlantStartPos,
       plant_end_pos = input$experimentPlantEndPos,
-      design_from_left = isTRUE(input$design_from_left),
+      design_from_left = isTRUE(as.logical(input$design_from_left)),
       # ---- v7 新增：复算所需的完整参数 ----
       blocks = if (is.null(bridges_vec)) NA_integer_ else length(bridges_vec),
       total_cols = if (is.null(wc)) NA_integer_ else wc$total_cols,
@@ -225,7 +225,7 @@ buildDesignplotServer <- function(input, output, session) {
       # 不能直接用 input$design_from_left——历史库证明该字段与实际排布方向不符。
       actual_direction = tryCatch({
         # 与 datasetInput() 中完全相同的表达式，保证与实际算出的排布一致
-        if (isTRUE(input$design_from_left)) "left" else "right"
+        if (isTRUE(as.logical(input$design_from_left))) "left" else "right"
       }, error = function(e) NA_character_),
       # 材料清单（makelist 的输出：number / result / ...）供复算 plant_assignments
       seed_list = tryCatch(experimentSeedList(), error = function(e) NULL)
@@ -803,10 +803,10 @@ buildDesignplotServer <- function(input, output, session) {
       water_columns <- w_c()$water_cols
       lane_columns <- w_c()$lane_cols
       p_a <- parsed_params$p_a
-      # 注意：radioButtons(choices=list("从左"=TRUE,"从右"=FALSE)) 传过来的是 logical，
-      # 早期写成 identical(input$design_from_left, "TRUE") 恒为 FALSE，
-      # 导致"从左/从右"永远走同一分支（2026-11-28 修复）。
-      design_from_left <- isTRUE(input$design_from_left)
+      # radioButtons(choices=list("从左"=TRUE,"从右"=FALSE)) 的 input 值是字符串
+      # "TRUE"/"FALSE"（HTML value 已字符串化），isTRUE() 对字符串恒返回 FALSE，
+      # 必须先用 as.logical() 转换，否则"从左/从右"永远走"从右"分支。
+      design_from_left <- isTRUE(as.logical(input$design_from_left))
       result <- designPlot(
         blocks, y, bridges, ww, w,
         protected_columns, protected_blocks,
@@ -866,7 +866,7 @@ buildDesignplotServer <- function(input, output, session) {
       protect_strip = input$protected_blocks, cross_path_width = input$ww,
       row_gap = input$w, group_rows = input$subg,
       plant_start_pos = input$experimentPlantStartPos, plant_end_pos = input$experimentPlantEndPos,
-      plan_left = isTRUE(input$design_from_left)
+      plan_left = isTRUE(as.logical(input$design_from_left))
     )
   })
 
@@ -1086,7 +1086,7 @@ buildDesignplotServer <- function(input, output, session) {
         return(isTRUE(as.logical(model$plan_left)))
       }
     }
-    isTRUE(input$design_from_left)
+    isTRUE(as.logical(input$design_from_left))
   })
 
   selectedSowTableName <- reactive({
@@ -1920,14 +1920,13 @@ buildDesignplotServer <- function(input, output, session) {
     buildSimpleDisplayMatrix(
       datasetSelected(),
       datasetInput(),
-      design_from_left = isTRUE(input$design_from_left)
+      design_from_left = TRUE
     )
   })
 
   currentPlantPreviewDisplayMatrix <- reactive({
     preview_mat <- currentPlantPreviewMatrix()
-    design_left <- selectedPlantDisplayFromLeft()
-    buildPreviewDisplayMatrix(preview_mat, design_from_left = design_left)
+    buildPreviewDisplayMatrix(preview_mat, design_from_left = TRUE)
   })
 
   recordsLatestMap <- reactive({
@@ -1970,15 +1969,6 @@ buildDesignplotServer <- function(input, output, session) {
       if (!is.na(id_pos)) {
         ordered <- c(base_cols[seq_len(id_pos)], extra_cols, setdiff(base_cols, c(base_cols[seq_len(id_pos)], extra_cols)))
         sow_df <- sow_df[, ordered, drop = FALSE]
-      }
-    }
-
-    if ("X" %in% names(sow_df)) {
-      x_vals <- suppressWarnings(as.integer(sow_df$X))
-      valid_x <- x_vals[!is.na(x_vals) & x_vals > 0]
-      if (length(valid_x) > 0 && !isTRUE(selectedPlantDisplayFromLeft())) {
-        total_cols <- max(valid_x)
-        sow_df$X <- mapDisplayColumnNumbers(x_vals, total_cols, design_from_left = FALSE)
       }
     }
 
@@ -2128,7 +2118,7 @@ buildDesignplotServer <- function(input, output, session) {
     filename = function() { "plantPreviewDesignplot.xlsx" },
     content = function(file) {
       preview_data <- currentPlantPreviewDisplayMatrix()
-      ref_data <- buildPreviewDisplayMatrix(selectedPlantBaseMatrix(), design_from_left = selectedPlantDisplayFromLeft())
+      ref_data <- buildPreviewDisplayMatrix(selectedPlantBaseMatrix(), design_from_left = TRUE)
       preview_numeric <- !any(grepl("\\|", as.character(preview_data[, 1:max(1, ncol(preview_data) - STAT_COL_COUNT), drop = FALSE])))
       if (isTRUE(preview_numeric)) {
         writeFormattedXlsx(preview_data, file, highlight_positive = TRUE)
