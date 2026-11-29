@@ -296,7 +296,7 @@ buildDesignplotServer <- function(input, output, session) {
     plantTableTrigger()
     names_vec <- fieldModelNames()
     if (length(names_vec) == 0) return()
-    tables_df <- plantTables()
+    tables_df <- allPlantTables()
     created_fields <- if (is.data.frame(tables_df) && nrow(tables_df) > 0) {
       as.character(tables_df$field_name)
     } else {
@@ -442,6 +442,10 @@ buildDesignplotServer <- function(input, output, session) {
   # ===========================================================================
   observe({
     exp_df <- experimentOptions()
+    year_ids <- activeExperimentIdsByYear()
+    if (!is.null(year_ids) && is.data.frame(exp_df) && nrow(exp_df) > 0 && "experiment_id" %in% names(exp_df)) {
+      exp_df <- exp_df[as.character(exp_df$experiment_id) %in% year_ids, , drop = FALSE]
+    }
     if (!is.data.frame(exp_df) || nrow(exp_df) == 0) {
       pendingSqliteExperimentSelection(NULL)
       updateSelectInput(session = getDefaultReactiveDomain(), inputId = "sqliteFilterExperimentId", choices = c("全部试验" = ""), selected = "")
@@ -997,14 +1001,61 @@ buildDesignplotServer <- function(input, output, session) {
     as.character(models$field_name)
   })
 
-  plantTables <- reactive({
+  # ---- 页面级年份筛选 ----
+  selectedDesignplotYear <- reactive({
+    y <- input$designplot_filter_year
+    if (is.null(y) || !nzchar(trimws(as.character(y)))) return("")
+    trimws(as.character(y))
+  })
+
+  # 按年份过滤数据框；year 列缺失/NA/空 视为「未分类」，仅在「全部」（year=""）时保留
+  filterDesignplotByYear <- function(df, year) {
+    if (!is.data.frame(df) || nrow(df) == 0) return(df)
+    if (!nzchar(year)) return(df)
+    yr <- if ("year" %in% names(df)) as.character(df$year) else rep(NA_character_, nrow(df))
+    df[!is.na(yr) & yr == year, , drop = FALSE]
+  }
+
+  # 全量（不过滤）地块/播种表：供年份下拉选项与「已创建」标记使用
+  allPlantTables <- reactive({
     plantTableTrigger()
     listPlantTables(sqlite_db_path)
   })
 
-  sowTables <- reactive({
+  allSowTables <- reactive({
     sowTrigger()
     listSowTables(sqlite_db_path)
+  })
+
+  # 可选年份：地块 + 播种表 year 并集，降序
+  availableYears <- reactive({
+    yrs <- c(as.character(allPlantTables()$year), as.character(allSowTables()$year))
+    yrs <- yrs[!is.na(yrs) & nzchar(trimws(yrs))]
+    if (length(yrs) == 0) return(character(0))
+    sort(unique(yrs), decreasing = TRUE)
+  })
+
+  # 年份筛选下拉：选项由已有地块/播种表的年份动态生成
+  observe({
+    yrs <- availableYears()
+    choices <- c("全部" = "")
+    if (length(yrs) > 0) {
+      choices <- c(choices, stats::setNames(as.character(yrs), paste0(as.character(yrs), "年")))
+    }
+    cur <- shiny::isolate(input$designplot_filter_year)
+    selected <- if (!is.null(cur) && (as.character(cur) %in% unname(choices))) as.character(cur) else ""
+    updateSelectInput(session, inputId = "designplot_filter_year", choices = choices, selected = selected)
+  })
+
+  # 地块/播种表：按当前年份筛选后供下游（4 个统一下拉 + 展示）使用
+  plantTables <- reactive({
+    plantTableTrigger()
+    filterDesignplotByYear(listPlantTables(sqlite_db_path), selectedDesignplotYear())
+  })
+
+  sowTables <- reactive({
+    sowTrigger()
+    filterDesignplotByYear(listSowTables(sqlite_db_path), selectedDesignplotYear())
   })
 
   selectedPlantTableName <- reactive({
@@ -1071,6 +1122,21 @@ buildDesignplotServer <- function(input, output, session) {
     exp_df <- readTableFromSqlite("designplot_experiments", sqlite_db_path)
     if (!is.data.frame(exp_df) || nrow(exp_df) == 0) return(data.frame())
     exp_df
+  })
+
+  # 当前年份下的试验 ID 集合（按 created_at 前 4 位）：
+  #   NULL         = 未选择年份（「全部」），不过滤
+  #   character(0) = 已选年份但该年份没有试验
+  activeExperimentIdsByYear <- reactive({
+    experimentsTrigger()
+    sel_year <- selectedDesignplotYear()
+    if (!nzchar(sel_year)) return(NULL)
+    exp_df <- readTableFromSqlite("designplot_experiments", sqlite_db_path)
+    if (!is.data.frame(exp_df) || nrow(exp_df) == 0) return(character(0))
+    if (!"created_at" %in% names(exp_df)) return(character(0))
+    exp_year <- substr(as.character(exp_df$created_at), 1, 4)
+    ids <- as.character(exp_df$experiment_id)
+    ids[!is.na(exp_year) & exp_year == sel_year]
   })
 
   experimentSeedData <- reactive({
@@ -2006,6 +2072,10 @@ buildDesignplotServer <- function(input, output, session) {
       if (length(drop_cols) > 0) df[, setdiff(names(df), drop_cols), drop = FALSE] else df
     }
     if (!is.data.frame(experiments) || nrow(experiments) == 0) return(stripExperimentTsCols(experiments))
+    year_ids <- activeExperimentIdsByYear()
+    if (!is.null(year_ids) && "experiment_id" %in% names(experiments)) {
+      experiments <- experiments[as.character(experiments$experiment_id) %in% year_ids, , drop = FALSE]
+    }
     filter_id <- trimws(input$sqliteFilterExperimentId)
     if (nzchar(filter_id) && "experiment_id" %in% names(experiments)) {
       experiments <- experiments[as.character(experiments$experiment_id) == filter_id, , drop = FALSE]
@@ -2038,6 +2108,10 @@ buildDesignplotServer <- function(input, output, session) {
     recordsTrigger()
     records <- readTableFromSqlite("designplot_experiment_records", sqlite_db_path)
     if (!is.data.frame(records) || nrow(records) == 0) return(records)
+    year_ids <- activeExperimentIdsByYear()
+    if (!is.null(year_ids) && "experiment_id" %in% names(records)) {
+      records <- records[as.character(records$experiment_id) %in% year_ids, , drop = FALSE]
+    }
     filter_id <- trimws(input$sqliteFilterExperimentId)
     if (nzchar(filter_id) && "experiment_id" %in% names(records)) {
       records <- records[as.character(records$experiment_id) == filter_id, , drop = FALSE]
@@ -2093,6 +2167,10 @@ buildDesignplotServer <- function(input, output, session) {
     experimentsTrigger()
     experiments <- readTableFromSqlite("designplot_experiments", sqlite_db_path)
     if (!is.data.frame(experiments) || nrow(experiments) == 0) return(experiments)
+    year_ids <- activeExperimentIdsByYear()
+    if (!is.null(year_ids) && "experiment_id" %in% names(experiments)) {
+      experiments <- experiments[as.character(experiments$experiment_id) %in% year_ids, , drop = FALSE]
+    }
     filter_id <- trimws(input$sqliteFilterExperimentId)
     if (nzchar(filter_id) && "experiment_id" %in% names(experiments)) {
       experiments <- experiments[as.character(experiments$experiment_id) == filter_id, , drop = FALSE]

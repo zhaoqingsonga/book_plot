@@ -8,6 +8,24 @@ buildDesignplotUI <- function(){
       "))
     ),
     navbarPage("田间设计",
+      # ========== 页面级年份筛选：控制下方 5 个子 tab 的地块/播种表/试验内容 ==========
+      header = fluidRow(
+        column(12,
+          tags$div(
+            style = "background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 14px;margin-bottom:12px;",
+            fluidRow(
+              column(2,
+                tags$div(
+                  icon("calendar"),
+                  tags$span("年份筛选", style = "font-size:14px;font-weight:600;color:#1e3a5f;margin-left:6px;vertical-align:middle;")
+                )
+              ),
+              column(3, selectInput("designplot_filter_year", NULL, choices = c("全部" = ""), selected = "", width = "100%")),
+              column(7, tags$p("按年份过滤下方各子 tab 的地块、播种表与试验内容；选「全部」显示所有年份。", style = "font-size:12px;color:#1e3a5f;margin:9px 0 0 0;"))
+            )
+          )
+        )
+      ),
                tabPanel("田间规划",
                         sidebarLayout(
                           sidebarPanel(
