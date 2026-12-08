@@ -586,3 +586,53 @@ test_that("维度字典可查，且能自定义新维度", {
   tags <- getSurveyItemTags(t1$task_id, "f001", db)
   expect_equal(tags$dim, "结荚习性")
 })
+
+test_that("填值表：最新一轮原话 + 轮次数 + ★ 状态一次取全", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1-2", db_path = db)
+  addSurveyNotes(t1$task_id, data.frame(code = "1", value_text = "第一轮"), db_path = db)
+  setSurveyItemFlag(t1$task_id, "f001", TRUE, db_path = db)
+
+  rows <- listSurveyTaskRows(t1$task_id, db)
+  expect_equal(nrow(rows), 2)
+  expect_equal(rows$code, c("1", "2"))
+  expect_equal(rows$note[rows$code == "1"], "第一轮")
+  expect_equal(rows$n_rounds[rows$code == "1"], 1)
+  expect_equal(rows$status[rows$code == "1"], "filled")
+  expect_true(as.logical(rows$is_good[rows$code == "1"]))
+  expect_false(as.logical(rows$is_good[rows$code == "2"]))
+  expect_true(is.na(rows$note[rows$code == "2"]))
+})
+
+test_that("覆盖式改维度：没勾的维度被删掉，★ 不受影响", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  setSurveyItemFlag(t1$task_id, "f001", TRUE, db_path = db)
+  replaceSurveyItemTags(t1$task_id, "f001",
+                        data.frame(dim = c("熟期", "粒大小"),
+                                   dim_value = c("早", "大粒"),
+                                   stringsAsFactors = FALSE),
+                        db_path = db)
+  expect_equal(nrow(getSurveyItemTags(t1$task_id, "f001", db)), 3)  # 含 ★
+
+  replaceSurveyItemTags(t1$task_id, "f001",
+                        data.frame(dim = "熟期", dim_value = "晚", stringsAsFactors = FALSE),
+                        db_path = db)
+  tags <- getSurveyItemTags(t1$task_id, "f001", db)
+  expect_equal(sort(tags$dim), sort(c("整体评价", "熟期")))
+  expect_equal(tags$dim_value[tags$dim == "熟期"], "晚")
+  expect_equal(tags$dim_value[tags$dim == "整体评价"], "好")
+})
+
+test_that("已收工的任务不能再打星（界面与 CLI 共用这条防线）", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  setSurveyTaskStatus(t1$task_id, "closed", db_path = db)
+  expect_error(setSurveyItemFlag(t1$task_id, "f001", TRUE, db_path = db), "已收工")
+})

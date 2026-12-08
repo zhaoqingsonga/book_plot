@@ -35,6 +35,7 @@ source("shared/mod_plant.R")
 source("shared/mod_yield_test.R")
 source("shared/mod_analysis_result.R")
 source("shared/mod_settings.R")
+source("shared/mod_survey.R")
 # 加载分析功能
 source("shared/mod_analysis.R")
 
@@ -111,7 +112,14 @@ ui <- navbarPage(
     experiments_ui("exp_mod")
   ),
 
-  # === 5. 田间种植（2026-11-29 恢复入口）===
+  # === 5. 田间调查 ===
+  tabPanel(
+    "田间调查",
+    icon = icon("clipboard-check"),
+    survey_ui("survey_mod")
+  ),
+
+  # === 6. 田间种植（2026-11-29 恢复入口）===
   tabPanel(
     "田间种植",
     icon = icon("seedling"),
@@ -240,6 +248,7 @@ server <- function(input, output, session) {
   line_selection_server("line_mod")
   yield_test_server("yield_mod")
   settings_server("settings_mod")
+  survey_server("survey_mod")
   regional_import_server("regional_import")
   buildDesignplotServer(input, output, session)
 

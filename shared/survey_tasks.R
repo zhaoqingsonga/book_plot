@@ -512,6 +512,12 @@ setSurveyItemFlag <- function(task_id, fieldid, good = TRUE, db_path = defaultDb
                           params = list(task_id, fieldid))
   if (nrow(item) == 0) stop(sprintf("任务 %s 里没有编号 %s", task_id, fieldid))
 
+  st <- DBI::dbGetQuery(con, "SELECT status FROM survey_tasks WHERE task_id = ?",
+                        params = list(task_id))$status[1]
+  if (identical(st, "closed")) {
+    stop(sprintf("任务 %s 已收工，不能再改；请先重新打开", task_id))
+  }
+
   now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
 
   if (isTRUE(good)) {
@@ -527,6 +533,12 @@ setSurveyItemFlag <- function(task_id, fieldid, good = TRUE, db_path = defaultDb
         params = list(task_id, fieldid, SURVEY_DEFAULT_TRAIT, SURVEY_DEFAULT_GOOD_TEXT,
                       task_date_of(con, task_id), now, now))
     }
+    # 只打星也会落一条值（默认正文），条目状态要同步成 filled，
+    # 否则界面进度显示 1/1、行状态却还是「未填」
+    DBI::dbExecute(con, "
+      UPDATE survey_task_items SET status = 'filled', updated_at = ?
+       WHERE task_id = ? AND fieldid = ? AND status != 'filled'",
+      params = list(now, task_id, fieldid))
     setSurveyItemTags(task_id, fieldid,
                       data.frame(dim = SURVEY_FLAG_DIM, dim_value = SURVEY_FLAG_VALUE,
                                  stringsAsFactors = FALSE),
@@ -582,6 +594,89 @@ applySurveyTags <- function(task_id, codes = NULL, fieldids = NULL, tags = NULL,
     for (fid in fieldids) setSurveyItemTags(task_id, fid, tags, db_path = db_path)
   }
   invisible(fieldids)
+}
+
+#' 任务填值表（界面用）：每个编号一行，带最新一轮原话、轮次数、★ 状态
+#' @return data.frame(fieldid, code, name, stageid, status, note, survey_date,
+#'                    n_rounds, is_good)
+listSurveyTaskRows <- function(task_id, db_path = defaultDbPath()) {
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  DBI::dbGetQuery(con, "
+    SELECT i.fieldid, i.code, i.name, i.stageid,
+           CASE WHEN EXISTS(SELECT 1 FROM survey_task_values v
+                             WHERE v.task_id = i.task_id AND v.fieldid = i.fieldid)
+                THEN 'filled' ELSE i.status END AS status,
+           (SELECT COUNT(*) FROM survey_task_values v
+             WHERE v.task_id = i.task_id AND v.fieldid = i.fieldid) AS n_rounds,
+           (SELECT v.value_text FROM survey_task_values v
+             WHERE v.task_id = i.task_id AND v.fieldid = i.fieldid
+             ORDER BY v.survey_date DESC, v.value_id DESC LIMIT 1) AS note,
+           (SELECT v.survey_date FROM survey_task_values v
+             WHERE v.task_id = i.task_id AND v.fieldid = i.fieldid
+             ORDER BY v.survey_date DESC, v.value_id DESC LIMIT 1) AS survey_date,
+           EXISTS(SELECT 1 FROM survey_task_tags tg
+                   WHERE tg.task_id = i.task_id AND tg.fieldid = i.fieldid
+                     AND tg.dim = ? AND tg.dim_value = ?) AS is_good
+      FROM survey_task_items i
+     WHERE i.task_id = ?
+     ORDER BY CAST(i.code AS REAL), i.fieldid",
+    params = list(SURVEY_FLAG_DIM, SURVEY_FLAG_VALUE, task_id))
+}
+
+#' 一个任务的全部维度行（界面一次取完，避免逐编号查库）
+listSurveyTaskTags <- function(task_id, db_path = defaultDbPath()) {
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  DBI::dbGetQuery(con, "
+    SELECT fieldid, dim, dim_value FROM survey_task_tags
+     WHERE task_id = ? ORDER BY fieldid, dim", params = list(task_id))
+}
+
+#' 覆盖式写维度：先删掉除 ★（整体评价）以外的维度，再写入本次勾选的维度
+#' ★ 单独由 setSurveyItemFlag 管，改原话 / 改维度都不动它
+replaceSurveyItemTags <- function(task_id, fieldid, tags = NULL,
+                                  db_path = defaultDbPath()) {
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  item <- DBI::dbGetQuery(con,
+    "SELECT item_id FROM survey_task_items WHERE task_id = ? AND fieldid = ?",
+    params = list(task_id, fieldid))
+  if (nrow(item) == 0) stop(sprintf("任务 %s 里没有编号 %s", task_id, fieldid))
+
+  if (!is.null(tags) && !is.data.frame(tags)) {
+    tags <- data.frame(dim = names(tags), dim_value = unlist(tags, use.names = FALSE),
+                       stringsAsFactors = FALSE)
+  }
+  if (!is.null(tags) && nrow(tags) > 0) {
+    tags <- tags[!is.na(tags$dim) & nzchar(trimws(tags$dim)), , drop = FALSE]
+    tags$dim <- trimws(tags$dim)
+    tags$dim_value <- trimws(as.character(tags$dim_value))
+    tags <- tags[nzchar(tags$dim_value), , drop = FALSE]
+  }
+
+  now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  recordSurveyPrevText(con, task_id, fieldid)
+
+  DBI::dbWithTransaction(con, {
+    DBI::dbExecute(con, "
+      DELETE FROM survey_task_tags
+       WHERE task_id = ? AND fieldid = ? AND dim != ?",
+      params = list(task_id, fieldid, SURVEY_FLAG_DIM))
+    if (!is.null(tags) && nrow(tags) > 0) {
+      for (i in seq_len(nrow(tags))) {
+        DBI::dbExecute(con, "
+          INSERT OR REPLACE INTO survey_task_tags
+            (task_id, fieldid, dim, dim_value, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?)",
+          params = list(task_id, fieldid, tags$dim[i], tags$dim_value[i], now, now))
+      }
+    }
+  })
+  invisible(getSurveyItemTags(task_id, fieldid, db_path))
 }
 
 #' 好材料榜：所有判为「整体评价=好」的材料（可跨任务、跨试验聚合）
