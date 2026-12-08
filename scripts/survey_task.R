@@ -55,14 +55,17 @@ usage <- function() {
       "        --date <YYYY-MM-DD> [--stage <期次>] [--note <备注>] [--trait TianJianBeiZhu]\n",
       "  Rscript scripts/survey_task.R --add-note --task <任务ID> --code <编号> --text <备注文本>\n",
       "  Rscript scripts/survey_task.R --add-note --task <任务ID> --file <csv|xlsx>\n",
-      "  Rscript scripts/survey_task.R --list-tasks [--exp <试验ID>]\n",
+      "  Rscript scripts/survey_task.R --list-tasks [--exp <试验ID>] [--status open|closed|all]\n",
       "  Rscript scripts/survey_task.R --show --task <任务ID>\n",
       "  Rscript scripts/survey_task.R --export --task <任务ID> --out <文件.xlsx|.csv>\n",
       "  Rscript scripts/survey_task.R --import --task <任务ID> --file <文件.csv|.xlsx>\n",
       "  Rscript scripts/survey_task.R --preview-writeback --exp <试验ID> [--task <任务ID>]\n",
       "  Rscript scripts/survey_task.R --writeback --exp <试验ID> [--task <任务ID>] [--yes]\n",
-      "  Rscript scripts/survey_task.R --delete-task --task <任务ID> [--yes]\n\n",
-      "  --db <sqlite路径>   默认 data/field_book.sqlite\n\n", sep = "")
+      "  Rscript scripts/survey_task.R --delete-task --task <任务ID> [--yes] [--force]\n",
+      "  Rscript scripts/survey_task.R --close-task --task <任务ID>      # 本轮收工（定稿）\n",
+      "  Rscript scripts/survey_task.R --reopen-task --task <任务ID>     # 收工后又想改\n\n",
+      "  --db <sqlite路径>   默认 data/field_book.sqlite\n",
+      "  --force             已收工的任务仍强行写入/删除（默认拦下）\n\n", sep = "")
 }
 
 # ---- 参数解析 ----
@@ -70,7 +73,7 @@ parse_args <- function(args) {
   opt <- list(cmd = NULL, exp = NULL, task = NULL, codes = NULL, all = FALSE, date = NULL,
               stage = NULL, note = NULL, trait = NULL, code = NULL, text = NULL,
               file = NULL, out = NULL, place = NULL, type = NULL, db = NULL,
-              yes = FALSE)
+              status = NULL, yes = FALSE, force = FALSE)
   i <- 1
   while (i <= length(args)) {
     a <- args[i]
@@ -91,7 +94,9 @@ parse_args <- function(args) {
       "--place"   = { opt$place   <- val; i <- i + 2 },
       "--type"    = { opt$type    <- val; i <- i + 2 },
       "--db"      = { opt$db      <- val; i <- i + 2 },
+      "--status"  = { opt$status  <- val; i <- i + 2 },
       "--yes"     = { opt$yes     <- TRUE; i <- i + 1 },
+      "--force"   = { opt$force   <- TRUE; i <- i + 1 },
       "--list-exps"         = { opt$cmd <- "list-exps"; i <- i + 1 },
       "--list-plots"        = { opt$cmd <- "list-plots"; i <- i + 1 },
       "--new"               = { opt$cmd <- "new"; i <- i + 1 },
@@ -103,6 +108,8 @@ parse_args <- function(args) {
       "--preview-writeback" = { opt$cmd <- "preview"; i <- i + 1 },
       "--writeback"         = { opt$cmd <- "writeback"; i <- i + 1 },
       "--delete-task"       = { opt$cmd <- "delete"; i <- i + 1 },
+      "--close-task"        = { opt$cmd <- "close-task"; i <- i + 1 },
+      "--reopen-task"       = { opt$cmd <- "reopen-task"; i <- i + 1 },
       "--help" = { opt$cmd <- "help"; i <- i + 1 },
       {
         cat("未知参数：", a, "\n\n", sep = "")
@@ -315,7 +322,7 @@ switch(opt$cmd,
             "，本轮仍按任务日期记录\n", sep = "")
       }
     }
-    res_add <- addSurveyNotes(opt$task, mapped, db_path = db_path)
+    res_add <- addSurveyNotes(opt$task, mapped, db_path = db_path, force = opt$force)
     cat("已写入 ", res_add$written, " 条备注（任务 ", opt$task, "）\n", sep = "")
   } else {
     if (is.null(opt$code)) fail("需要 --code <编号> 或 --file <文件>")
@@ -323,16 +330,16 @@ switch(opt$cmd,
     res_add <- addSurveyNotes(opt$task,
                               data.frame(code = opt$code, value_text = opt$text,
                                          stringsAsFactors = FALSE),
-                              db_path = db_path)
+                              db_path = db_path, force = opt$force)
     cat("已写入 ", res_add$written, " 条备注（任务 ", opt$task, "）\n", sep = "")
   }
   invisible(NULL)
 },
 
 "list-tasks" = {
-  tasks <- listSurveyTasks(db_path, experiment_id = opt$exp)
+  tasks <- listSurveyTasks(db_path, experiment_id = opt$exp, status_filter = opt$status)
   if (nrow(tasks) == 0) {
-    cat("没有调查任务\n")
+    cat("没有符合条件的调查任务\n")
   } else {
     show <- data.frame(
       任务ID = tasks$task_id,
@@ -340,11 +347,14 @@ switch(opt$cmd,
       期次   = ifelse(is.na(tasks$stage), "-", tasks$stage),
       调查日期 = tasks$survey_date,
       进度   = paste0(tasks$n_filled, "/", tasks$n_items),
-      状态   = tasks$status,
+      状态   = ifelse(tasks$status == "closed", "已收工", "进行中"),
       stringsAsFactors = FALSE
     )
     print_table(show)
-    cat("\n共 ", nrow(show), " 个任务\n", sep = "")
+    cat("\n共 ", nrow(show), " 个任务", sep = "")
+    n_open <- sum(tasks$status == "open")
+    n_closed <- sum(tasks$status == "closed")
+    cat("（进行中 ", n_open, "，已收工 ", n_closed, "）\n", sep = "")
   }
   invisible(NULL)
 },
@@ -354,6 +364,16 @@ switch(opt$cmd,
   items <- listSurveyTaskItems(opt$task, db_path)
   if (nrow(items) == 0) fail(sprintf("任务 %s 不存在或没有编号", opt$task))
   vals <- getSurveyTaskValues(opt$task, db_path)
+  tinfo <- listSurveyTasks(db_path)
+  trow <- tinfo[tinfo$task_id == opt$task, , drop = FALSE]
+  if (nrow(trow) > 0) {
+    cat(sprintf("任务 %s\n", opt$task))
+    cat(sprintf("  试验：%s\n", trow$experiment_name[1]))
+    cat(sprintf("  期次：%s　调查日期：%s\n",
+                if (is.na(trow$stage[1])) "-" else trow$stage[1], trow$survey_date[1]))
+    cat(sprintf("  状态：%s\n", if (trow$status[1] == "closed") "已收工（定稿，改动需 --force）" else "进行中"))
+    cat(sprintf("  进度：%d/%d 已填\n\n", trow$n_filled[1], trow$n_items[1]))
+  }
 
   show <- data.frame(
     编号   = items$code,
@@ -416,7 +436,7 @@ switch(opt$cmd,
   if (!any(keep)) {
     cat("文件里没有非空的田间备注，未写入\n")
   } else {
-    res_add <- addSurveyNotes(opt$task, mapped[keep, , drop = FALSE], db_path = db_path)
+    res_add <- addSurveyNotes(opt$task, mapped[keep, , drop = FALSE], db_path = db_path, force = opt$force)
     cat("已导入 ", res_add$written, " 条备注（任务 ", opt$task, "）\n", sep = "")
   }
   invisible(NULL)
@@ -462,9 +482,31 @@ switch(opt$cmd,
   if (!confirm_or_die(sprintf("确认删除任务 %s（含已填的备注）？", opt$task))) {
     cat("已取消\n")
   } else {
-    deleteSurveyTask(opt$task, db_path)
+    deleteSurveyTask(opt$task, db_path, force = opt$force)
     cat("已删除任务 ", opt$task, "\n", sep = "")
   }
+  invisible(NULL)
+},
+
+"close-task" = {
+  if (is.null(opt$task)) fail("需要 --task <任务ID>")
+  res <- setSurveyTaskStatus(opt$task, "closed", db_path = db_path)
+  cat("已收工：", res$task_id, "\n")
+  cat("  试验：", res$experiment_name, "　期次：",
+      if (is.null(res$stage)) "-" else res$stage, "　日期：", res$survey_date, "\n", sep = "")
+  cat("  进度：", res$n_filled, "/", res$n_items, " 已填", sep = "")
+  if (res$n_skipped > 0) {
+    cat("，", res$n_skipped, " 个未填的已标为 skipped（有意不记，不是漏了）", sep = "")
+  }
+  cat("\n  这轮已定稿：再往里写值会被拦下，加 --force 可强写，或用 --reopen-task 重新打开。\n", sep = "")
+  invisible(NULL)
+},
+
+"reopen-task" = {
+  if (is.null(opt$task)) fail("需要 --task <任务ID>")
+  res <- setSurveyTaskStatus(opt$task, "open", db_path = db_path)
+  cat("已重新打开：", res$task_id, "（状态：进行中）\n", sep = "")
+  cat("  进度：", res$n_filled, "/", res$n_items, " 已填\n", sep = "")
   invisible(NULL)
 },
 

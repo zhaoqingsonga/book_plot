@@ -408,16 +408,23 @@ createSurveyTask <- function(experiment_id, survey_date, stage = NULL, codes = N
 }
 
 #' 任务列表（含进度）
-listSurveyTasks <- function(db_path = defaultDbPath(), experiment_id = NULL) {
+#' @param status_filter NULL=全部，"open"=进行中，"closed"=已收工
+listSurveyTasks <- function(db_path = defaultDbPath(), experiment_id = NULL,
+                             status_filter = NULL) {
   con <- openSurveyDb(db_path)
   on.exit(DBI::dbDisconnect(con), add = TRUE)
 
-  where <- ""
+  where <- c()
   params <- list()
   if (!is.null(experiment_id) && nzchar(experiment_id)) {
-    where <- "WHERE t.experiment_id = ?"
-    params <- list(experiment_id)
+    where <- c(where, "t.experiment_id = ?")
+    params <- c(params, list(experiment_id))
   }
+  if (!is.null(status_filter) && nzchar(status_filter) && status_filter != "all") {
+    where <- c(where, "t.status = ?")
+    params <- c(params, list(status_filter))
+  }
+  where_sql <- if (length(where) > 0) paste("WHERE", paste(where, collapse = " AND ")) else ""
 
   survey_query(con, sprintf("
     SELECT t.*,
@@ -425,7 +432,59 @@ listSurveyTasks <- function(db_path = defaultDbPath(), experiment_id = NULL) {
            (SELECT COUNT(DISTINCT v.fieldid) FROM survey_task_values v WHERE v.task_id = t.task_id) AS n_filled
       FROM survey_tasks t
       %s
-     ORDER BY t.created_at DESC", where), params = params)
+     ORDER BY t.created_at DESC", where_sql), params = params)
+}
+
+#' 任务是否已收工
+isSurveyTaskClosed <- function(task_id, db_path = defaultDbPath()) {
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  st <- DBI::dbGetQuery(con, "SELECT status FROM survey_tasks WHERE task_id = ?",
+                         params = list(task_id))$status[1]
+  if (is.na(st)) stop(sprintf("任务 %s 不存在", task_id))
+  identical(st, "closed")
+}
+
+#' 收工 / 重新打开
+#'
+#' 收工（closed）= 这一轮观察定稿了：
+#'   - 任务状态置 closed
+#'   - 还没填的编号标成 skipped（= 有意不记，不是漏了）
+#'   - 之后往这个任务写值会被拦下，除非 force
+#' 重新打开（open）= 反向操作，skipped 的编号退回 pending，已填的不动。
+setSurveyTaskStatus <- function(task_id, status = c("open", "closed"),
+                                 db_path = defaultDbPath()) {
+  status <- match.arg(status)
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  task <- DBI::dbGetQuery(con, "SELECT * FROM survey_tasks WHERE task_id = ?", params = list(task_id))
+  if (nrow(task) == 0) stop(sprintf("任务 %s 不存在", task_id))
+
+  now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  DBI::dbWithTransaction(con, {
+    DBI::dbExecute(con, "UPDATE survey_tasks SET status = ?, updated_at = ? WHERE task_id = ?",
+                    params = list(status, now, task_id))
+    if (status == "closed") {
+      DBI::dbExecute(con, "
+        UPDATE survey_task_items SET status = 'skipped', updated_at = ?
+         WHERE task_id = ? AND status = 'pending'", params = list(now, task_id))
+    } else {
+      DBI::dbExecute(con, "
+        UPDATE survey_task_items SET status = 'pending', updated_at = ?
+         WHERE task_id = ? AND status = 'skipped'", params = list(now, task_id))
+    }
+  })
+
+  items <- DBI::dbGetQuery(con, "
+    SELECT status FROM survey_task_items WHERE task_id = ?", params = list(task_id))
+  list(task_id = task_id, status = status, experiment_id = task$experiment_id[1],
+       experiment_name = task$experiment_name[1], stage = task$stage[1],
+       survey_date = task$survey_date[1],
+       n_items = nrow(items),
+       n_filled = sum(items$status == "filled"),
+       n_skipped = sum(items$status == "skipped"),
+       updated_at = now)
 }
 
 #' 任务下的编号清单
@@ -457,8 +516,9 @@ getSurveyTaskValues <- function(task_id, db_path = defaultDbPath()) {
 }
 
 #' 写值：notes 需要 value_text 列，加 code 或 fieldid 列定位编号
+#' @param force 任务已收工时是否仍然写入（默认拦下）
 addSurveyNotes <- function(task_id, notes, db_path = defaultDbPath(),
-                           trait_name = SURVEY_DEFAULT_TRAIT) {
+                           trait_name = SURVEY_DEFAULT_TRAIT, force = FALSE) {
   if (!"value_text" %in% names(notes)) stop("notes 需要 value_text 列")
   if (!trait_name %in% SURVEY_TRAIT_COLS) {
     stop(sprintf("性状不在白名单里：%s", trait_name))
@@ -469,6 +529,10 @@ addSurveyNotes <- function(task_id, notes, db_path = defaultDbPath(),
 
   task <- DBI::dbGetQuery(con, "SELECT * FROM survey_tasks WHERE task_id = ?", params = list(task_id))
   if (nrow(task) == 0) stop(sprintf("任务 %s 不存在", task_id))
+  if (identical(task$status[1], "closed") && !isTRUE(force)) {
+    stop(sprintf("任务 %s 已于 %s 收工，不能再改；确实要改请加 --force（或先 --reopen-task）",
+                 task_id, task$updated_at[1]))
+  }
   items <- DBI::dbGetQuery(con, "SELECT * FROM survey_task_items WHERE task_id = ?", params = list(task_id))
   if (nrow(items) == 0) stop(sprintf("任务 %s 没有编号", task_id))
 
@@ -554,7 +618,7 @@ mergeSurveyNotes <- function(experiment_id, db_path = defaultDbPath(), task_id =
   old_map <- setNames(src$old_value, src$fieldid)
 
   # 各轮的值
-  q_vals <- "SELECT v.fieldid, v.trait_name, v.value_text, v.survey_date
+  q_vals <- "SELECT v.value_id, v.fieldid, v.trait_name, v.value_text, v.survey_date
                FROM survey_task_values v
                JOIN survey_tasks t ON t.task_id = v.task_id
               WHERE t.experiment_id = ?"
@@ -565,7 +629,8 @@ mergeSurveyNotes <- function(experiment_id, db_path = defaultDbPath(), task_id =
   }
   vals <- survey_query(con, q_vals, params = params_vals)
   if (nrow(vals) > 0) {
-    vals <- vals[order(vals$fieldid, vals$survey_date), , drop = FALSE]
+    # 同一天多轮时用 value_id 做 tiebreaker，保证回写顺序稳定（按写入先后）
+    vals <- vals[order(vals$fieldid, vals$survey_date, vals$value_id), , drop = FALSE]
   }
 
   rows <- lapply(seq_len(nrow(items)), function(i) {
@@ -634,9 +699,16 @@ writeBackSurveyNotes <- function(experiment_id, db_path = defaultDbPath(), task_
 }
 
 #' 删除任务（连带删条目和值）
-deleteSurveyTask <- function(task_id, db_path = defaultDbPath()) {
+#' @param force 任务已收工时是否仍然删除（默认拦下）
+deleteSurveyTask <- function(task_id, db_path = defaultDbPath(), force = FALSE) {
   con <- openSurveyDb(db_path)
   on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  task <- DBI::dbGetQuery(con, "SELECT status FROM survey_tasks WHERE task_id = ?", params = list(task_id))
+  if (nrow(task) == 0) stop(sprintf("任务 %s 不存在", task_id))
+  if (identical(task$status[1], "closed") && !isTRUE(force)) {
+    stop(sprintf("任务 %s 已收工，删除要显式加 --force", task_id))
+  }
 
   DBI::dbWithTransaction(con, {
     DBI::dbExecute(con, "DELETE FROM survey_task_values WHERE task_id = ?", params = list(task_id))

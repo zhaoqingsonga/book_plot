@@ -323,6 +323,112 @@ test_that("显示格式：备注后面带调查日期", {
   expect_equal(surveyNoteLine("2026-12-08", "花期整齐"), "[2026-12-08] 花期整齐")
 })
 
+# ---- 任务状态：开 / 关 ----
+test_that("建出来的任务是 open；收工后变 closed，重新打开变回 open", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1-2", db_path = db)
+  tasks <- listSurveyTasks(db)
+  expect_equal(tasks$status[tasks$task_id == t1$task_id], "open")
+  expect_false(isSurveyTaskClosed(t1$task_id, db))
+
+  res <- setSurveyTaskStatus(t1$task_id, "closed", db_path = db)
+  expect_equal(res$status, "closed")
+  expect_true(isSurveyTaskClosed(t1$task_id, db))
+
+  setSurveyTaskStatus(t1$task_id, "open", db_path = db)
+  expect_false(isSurveyTaskClosed(t1$task_id, db))
+})
+
+test_that("收工时未填的编号标记为 skipped；重新打开又回到 pending", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1-3", db_path = db)
+  addSurveyNotes(t1$task_id, data.frame(code = "1", value_text = "花期整齐"), db_path = db)
+
+  setSurveyTaskStatus(t1$task_id, "closed", db_path = db)
+  items <- listSurveyTaskItems(t1$task_id, db)
+  expect_equal(items$status[items$code == "1"], "filled")
+  expect_equal(items$status[items$code == "2"], "skipped")
+  expect_equal(items$status[items$code == "3"], "skipped")
+
+  setSurveyTaskStatus(t1$task_id, "open", db_path = db)
+  items <- listSurveyTaskItems(t1$task_id, db)
+  expect_equal(items$status[items$code == "1"], "filled")
+  expect_equal(items$status[items$code == "2"], "pending")
+})
+
+test_that("收工不改变进度（2/3 仍是 2/3）", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1-3", db_path = db)
+  addSurveyNotes(t1$task_id, data.frame(code = c("1", "3"), value_text = c("好", "好")), db_path = db)
+  before <- listSurveyTasks(db)
+  setSurveyTaskStatus(t1$task_id, "closed", db_path = db)
+  after <- listSurveyTasks(db)
+  row_before <- before[before$task_id == t1$task_id, ]
+  row_after <- after[after$task_id == t1$task_id, ]
+  expect_equal(row_after$n_filled, row_before$n_filled)
+  expect_equal(row_after$n_items, row_before$n_items)
+})
+
+test_that("已收工的任务不能再写值，除非 force", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1-2", db_path = db)
+  addSurveyNotes(t1$task_id, data.frame(code = "1", value_text = "花期整齐"), db_path = db)
+  setSurveyTaskStatus(t1$task_id, "closed", db_path = db)
+
+  expect_error(
+    addSurveyNotes(t1$task_id, data.frame(code = "2", value_text = "补记"), db_path = db),
+    "收工|force"
+  )
+
+  res <- addSurveyNotes(t1$task_id, data.frame(code = "2", value_text = "补记"),
+                        db_path = db, force = TRUE)
+  expect_equal(res$written, 1)
+  vals <- getSurveyTaskValues(t1$task_id, db)
+  expect_equal(nrow(vals), 2)
+})
+
+test_that("已收工的任务删除时需要 force", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  setSurveyTaskStatus(t1$task_id, "closed", db_path = db)
+
+  expect_error(deleteSurveyTask(t1$task_id, db), "收工|force")
+  expect_silent(deleteSurveyTask(t1$task_id, db, force = TRUE))
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM survey_tasks")$n, 0)
+  DBI::dbDisconnect(con)
+})
+
+test_that("按状态筛任务", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  t2 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-20", codes = "2", db_path = db)
+  setSurveyTaskStatus(t2$task_id, "closed", db_path = db)
+
+  open_tasks <- listSurveyTasks(db, status_filter = "open")
+  expect_equal(nrow(open_tasks), 1)
+  expect_equal(open_tasks$task_id, t1$task_id)
+
+  closed_tasks <- listSurveyTasks(db, status_filter = "closed")
+  expect_equal(nrow(closed_tasks), 1)
+  expect_equal(closed_tasks$task_id, t2$task_id)
+
+  expect_equal(nrow(listSurveyTasks(db)), 2)
+})
+
 # ---- 多点试验：同一编号在多个地点各一条 ----
 make_multisite_db <- function() {
   db <- make_test_db()
