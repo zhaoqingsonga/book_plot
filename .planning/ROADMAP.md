@@ -18,3 +18,19 @@
 
 ## Phase 3 — 试验创建入口
 - 从上游 data upload 自动创建试验记录
+
+## Phase 4 — 田间调查任务（命令行版 · 单性状模板）
+**目标**：选试验 + 选编号 + 选性状 → 把"要调查的东西"预置进数据库；多轮值全保留；手动+预览回写记录本
+**详细方案**：[`phases/02-field-survey-tasks/03-PLAN.md`](phases/02-field-survey-tasks/03-PLAN.md)
+
+### 步骤
+1. `shared/survey_tasks.R`：survey_tasks / survey_task_items / survey_task_values 三表 + CRUD
+2. `shared/db_persistence.R`：`initDb()` 接入幂等建表
+3. `tests/test_survey_tasks.R`：testthat 用例（临时库副本，TDD）
+4. `scripts/survey_task.R`：CLI（list-exps / list-plots / new / add-note / list-tasks / show / export / import / preview-writeback / writeback）
+5. 本版只做 `TianJianBeiZhu`（田间备注）一个性状，作为通用模板；其余性状后补
+6. 端到端验证：`analyze_trial.R` 数字不变（回写只 UPDATE 不 INSERT）
+
+### 后续（暂不排期）
+- Shiny UI「田间调查」页
+- 扩到第 2 个性状，验证模板可复制

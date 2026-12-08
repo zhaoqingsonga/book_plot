@@ -25,6 +25,7 @@ library(RColorBrewer)
 # 加载辅助函数
 source("shared/helpers.R")
 source("shared/db_persistence.R")
+source("shared/survey_tasks.R")
 
 # 加载模块
 source("shared/mod_experiments.R")

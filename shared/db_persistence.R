@@ -452,6 +452,11 @@ initDb <- function(con) {
       }
     }
   }
+
+  # 田间调查任务表（定义在 shared/survey_tasks.R；未加载时跳过，不影响主流程）
+  if (exists("ensureSurveyTables", mode = "function")) {
+    ensureSurveyTables(con)
+  }
 }
 
 # 生成唯一ID
