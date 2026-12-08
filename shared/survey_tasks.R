@@ -1113,6 +1113,7 @@ deleteSurveyTask <- function(task_id, db_path = defaultDbPath(), force = FALSE) 
   }
 
   DBI::dbWithTransaction(con, {
+    DBI::dbExecute(con, "DELETE FROM survey_task_tags WHERE task_id = ?", params = list(task_id))
     DBI::dbExecute(con, "DELETE FROM survey_task_values WHERE task_id = ?", params = list(task_id))
     DBI::dbExecute(con, "DELETE FROM survey_task_items WHERE task_id = ?", params = list(task_id))
     DBI::dbExecute(con, "DELETE FROM survey_tasks WHERE task_id = ?", params = list(task_id))

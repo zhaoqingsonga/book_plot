@@ -395,6 +395,31 @@ test_that("已收工的任务不能再写值，除非 force", {
   expect_equal(nrow(vals), 2)
 })
 
+test_that("删除任务：连带删掉条目、值和维度", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1-2", db_path = db)
+  addSurveyNotes(t1$task_id, data.frame(code = "1", value_text = "表现好"), db_path = db)
+  setSurveyItemFlag(t1$task_id, "f001", TRUE, db_path = db)
+  setSurveyItemTags(t1$task_id, "f001",
+                    data.frame(dim = "熟期", dim_value = "早", stringsAsFactors = FALSE),
+                    db_path = db)
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM survey_task_tags")$n, 2)
+  DBI::dbDisconnect(con)
+
+  deleteSurveyTask(t1$task_id, db)
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM survey_tasks")$n, 0)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM survey_task_items")$n, 0)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM survey_task_values")$n, 0)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM survey_task_tags")$n, 0)
+  DBI::dbDisconnect(con)
+})
+
 test_that("已收工的任务删除时需要 force", {
   db <- make_test_db()
   on.exit(unlink(db), add = TRUE)
