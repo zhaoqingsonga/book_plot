@@ -214,7 +214,7 @@ test_that("合并：按日期升序，每行 [日期] 内容；重复轮次不�
   addSurveyNotes(t2$task_id, data.frame(code = "1", value_text = "灌浆正常"), db_path = db)
 
   merged <- mergeSurveyNotes("YIELD_TEST_001", db)
-  expect_equal(merged$new_value[1], "[2026-12-08] 花期整齐\n[2026-12-20] 灌浆正常")
+  expect_equal(merged$new_value[1], "12-08｜花期整齐；12-20｜灌浆正常")
   expect_equal(merged$n_rounds[1], 2)
 })
 
@@ -230,7 +230,7 @@ test_that("回写预览：只读，不动库", {
   after <- read_note_col(db, "YIELD_TEST_001")
 
   expect_equal(nrow(prev), 3)              # 3 个编号都出现在预览里
-  expect_equal(prev$new_value[prev$code == "1"], "[2026-12-08] 花期整齐")
+  expect_equal(prev$new_value[prev$code == "1"], "12-08｜花期整齐")
   expect_equal(before$v, after$v)          # 库没动
 })
 
@@ -256,7 +256,7 @@ test_that("回写执行：只 UPDATE 目标行，行数不变，不串到别的�
   DBI::dbDisconnect(con)
 
   expect_equal(n_after, n_before)                 # 没插行 → 不会双计数
-  expect_equal(v1, "[2026-12-08] 花期整齐")
+  expect_equal(v1, "12-08｜花期整齐")
   expect_true(is.na(v_other) || !nzchar(v_other)) # 别的试验没被写
   expect_true(is.na(v_f002) || !nzchar(v_f002))   # 没填值的编号不写
 })
@@ -278,7 +278,7 @@ test_that("回写幂等：写两次不重复累加", {
   second_val <- DBI::dbGetQuery(con, "SELECT TianJianBeiZhu FROM yield_test_field_records WHERE fieldid='f001'")$TianJianBeiZhu
   DBI::dbDisconnect(con)
 
-  expect_equal(first_val, "[2026-12-08] 花期整齐")
+  expect_equal(first_val, "12-08｜花期整齐")
   expect_equal(second_val, first_val)
 })
 
@@ -299,7 +299,7 @@ test_that("回写保留原有手写备注", {
   DBI::dbDisconnect(con)
 
   expect_true(grepl("长势良好", v))
-  expect_true(grepl("\\[2026-12-08\\] 花期整齐", v))
+  expect_true(grepl("12-08｜花期整齐", v, fixed = TRUE))
 })
 
 test_that("删除任务：连带删掉条目和值", {
@@ -320,7 +320,7 @@ test_that("删除任务：连带删掉条目和值", {
 
 test_that("显示格式：备注后面带调查日期", {
   expect_equal(fmtSurveyNote("花期整齐", "2026-12-08"), "花期整齐（2026-12-08）")
-  expect_equal(surveyNoteLine("2026-12-08", "花期整齐"), "[2026-12-08] 花期整齐")
+  expect_equal(surveyNoteLine("2026-12-08", "花期整齐"), "12-08｜花期整齐")
 })
 
 # ---- 任务状态：开 / 关 ----
@@ -476,6 +476,113 @@ test_that("多点试验：按地点过滤后编号唯一，能正常建任务和
   v_sanya <- DBI::dbGetQuery(con, "SELECT TianJianBeiZhu FROM yield_test_field_records WHERE fieldid='f001'")$TianJianBeiZhu
   DBI::dbDisconnect(con)
 
-  expect_equal(v_x, "[2026-12-08] 花期整齐")
+  expect_equal(v_x, "12-08｜花期整齐")
   expect_true(is.na(v_sanya) || !nzchar(v_sanya))  # 三亚那一行没被写
+})
+
+# ---- 结构化评价维度（survey_task_tags）----
+read_note_of <- function(db, fieldid) {
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  DBI::dbGetQuery(con, "SELECT COALESCE(TianJianBeiZhu,'') v FROM yield_test_field_records WHERE fieldid = ?",
+                  params = list(fieldid))$v[1]
+}
+
+test_that("打星：记录本里带 ⭐；取消打星后旧行被替换，不留残影", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  addSurveyNotes(t1$task_id, data.frame(code = "1", value_text = "表现好"), db_path = db)
+  setSurveyItemFlag(t1$task_id, "f001", TRUE, db_path = db)
+  writeBackSurveyNotes("YIELD_TEST_001", db)
+  expect_equal(read_note_of(db, "f001"), "12-08｜表现好 ⭐")
+
+  setSurveyItemFlag(t1$task_id, "f001", FALSE, db_path = db)
+  writeBackSurveyNotes("YIELD_TEST_001", db)
+  v <- read_note_of(db, "f001")
+  expect_equal(v, "12-08｜表现好")     # 旧的 ⭐ 行没残留
+})
+
+test_that("只打星没写正文时，用默认正文兜底（记录本里看得见）", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  setSurveyItemFlag(t1$task_id, "f001", TRUE, db_path = db)
+  writeBackSurveyNotes("YIELD_TEST_001", db)
+  expect_equal(read_note_of(db, "f001"), "12-08｜表现好 ⭐")
+})
+
+test_that("安全线：同日期的手写备注不会被我们抹掉", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  DBI::dbExecute(con, "UPDATE yield_test_field_records SET TianJianBeiZhu = '12-08｜长青' WHERE fieldid = 'f001'")
+  DBI::dbDisconnect(con)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  addSurveyNotes(t1$task_id, data.frame(code = "1", value_text = "表现好"), db_path = db)
+  writeBackSurveyNotes("YIELD_TEST_001", db)
+
+  v <- read_note_of(db, "f001")
+  expect_true(grepl("12-08｜长青", v, fixed = TRUE))      # 手写的还在
+  expect_true(grepl("12-08｜表现好", v, fixed = TRUE))     # 我们的也写进去了
+})
+
+test_that("一句话多件事 → 拆成多行维度，原话完整保留", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  addSurveyNotes(t1$task_id,
+                 data.frame(code = "1", value_text = "熟得比较早、粒比较大、抗病性比较好"),
+                 db_path = db)
+  setSurveyItemTags(t1$task_id, "f001",
+                    data.frame(dim = c("熟期", "粒大小", "抗性"),
+                               dim_value = c("早", "大粒", "抗病好"),
+                               stringsAsFactors = FALSE),
+                    db_path = db)
+
+  tags <- getSurveyItemTags(t1$task_id, "f001", db)
+  expect_equal(nrow(tags), 3)
+  expect_true("熟期" %in% tags$dim)
+  expect_equal(tags$dim_value[tags$dim == "抗性"], "抗病好")
+
+  vals <- getSurveyTaskValues(t1$task_id, db)
+  expect_equal(vals$value_text[1], "熟得比较早、粒比较大、抗病性比较好")
+
+  writeBackSurveyNotes("YIELD_TEST_001", db)
+  expect_equal(read_note_of(db, "f001"), "12-08｜熟得比较早、粒比较大、抗病性比较好")
+})
+
+test_that("好材料榜：列出所有判为「整体评价=好」的材料", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1-2", db_path = db)
+  t2 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-20", codes = "3", db_path = db)
+  setSurveyItemFlag(t1$task_id, "f001", TRUE, db_path = db)
+  setSurveyItemFlag(t2$task_id, "f003", TRUE, db_path = db)
+
+  good <- listSurveyGoodMaterials(db_path = db)
+  expect_equal(nrow(good), 2)
+  expect_equal(sort(good$code), c("1", "3"))
+  expect_true(all(good$experiment_id == "YIELD_TEST_001"))
+})
+
+test_that("维度字典可查，且能自定义新维度", {
+  dims <- listSurveyDimensions()
+  expect_true("熟期" %in% names(dims))
+  expect_true("抗性" %in% names(dims))
+
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  setSurveyItemTags(t1$task_id, "f001",
+                    data.frame(dim = "结荚习性", dim_value = "有限", stringsAsFactors = FALSE),
+                    db_path = db)
+  tags <- getSurveyItemTags(t1$task_id, "f001", db)
+  expect_equal(tags$dim, "结荚习性")
 })

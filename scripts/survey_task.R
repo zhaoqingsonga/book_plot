@@ -54,6 +54,7 @@ usage <- function() {
       "  Rscript scripts/survey_task.R --new --exp <试验ID> (--codes 1-16,20 | --all)\n",
       "        --date <YYYY-MM-DD> [--stage <期次>] [--note <备注>] [--trait TianJianBeiZhu]\n",
       "  Rscript scripts/survey_task.R --add-note --task <任务ID> --code <编号> --text <备注文本>\n",
+      "        [--flag good] [--tag 熟期=早] [--tag 抗性=抗病好]\n",
       "  Rscript scripts/survey_task.R --add-note --task <任务ID> --file <csv|xlsx>\n",
       "  Rscript scripts/survey_task.R --list-tasks [--exp <试验ID>] [--status open|closed|all]\n",
       "  Rscript scripts/survey_task.R --show --task <任务ID>\n",
@@ -61,6 +62,7 @@ usage <- function() {
       "  Rscript scripts/survey_task.R --import --task <任务ID> --file <文件.csv|.xlsx>\n",
       "  Rscript scripts/survey_task.R --preview-writeback --exp <试验ID> [--task <任务ID>]\n",
       "  Rscript scripts/survey_task.R --writeback --exp <试验ID> [--task <任务ID>] [--yes]\n",
+      "  Rscript scripts/survey_task.R --list-good [--exp <试验ID>]\n",
       "  Rscript scripts/survey_task.R --delete-task --task <任务ID> [--yes] [--force]\n",
       "  Rscript scripts/survey_task.R --close-task --task <任务ID>      # 本轮收工（定稿）\n",
       "  Rscript scripts/survey_task.R --reopen-task --task <任务ID>     # 收工后又想改\n\n",
@@ -73,7 +75,7 @@ parse_args <- function(args) {
   opt <- list(cmd = NULL, exp = NULL, task = NULL, codes = NULL, all = FALSE, date = NULL,
               stage = NULL, note = NULL, trait = NULL, code = NULL, text = NULL,
               file = NULL, out = NULL, place = NULL, type = NULL, db = NULL,
-              status = NULL, yes = FALSE, force = FALSE)
+              status = NULL, flag = NULL, tag = NULL, yes = FALSE, force = FALSE)
   i <- 1
   while (i <= length(args)) {
     a <- args[i]
@@ -95,6 +97,8 @@ parse_args <- function(args) {
       "--type"    = { opt$type    <- val; i <- i + 2 },
       "--db"      = { opt$db      <- val; i <- i + 2 },
       "--status"  = { opt$status  <- val; i <- i + 2 },
+      "--flag"    = { opt$flag    <- val; i <- i + 2 },
+      "--tag"     = { opt$tag     <- c(opt$tag, val); i <- i + 2 },
       "--yes"     = { opt$yes     <- TRUE; i <- i + 1 },
       "--force"   = { opt$force   <- TRUE; i <- i + 1 },
       "--list-exps"         = { opt$cmd <- "list-exps"; i <- i + 1 },
@@ -108,6 +112,7 @@ parse_args <- function(args) {
       "--preview-writeback" = { opt$cmd <- "preview"; i <- i + 1 },
       "--writeback"         = { opt$cmd <- "writeback"; i <- i + 1 },
       "--delete-task"       = { opt$cmd <- "delete"; i <- i + 1 },
+      "--list-good"         = { opt$cmd <- "list-good"; i <- i + 1 },
       "--close-task"        = { opt$cmd <- "close-task"; i <- i + 1 },
       "--reopen-task"       = { opt$cmd <- "reopen-task"; i <- i + 1 },
       "--help" = { opt$cmd <- "help"; i <- i + 1 },
@@ -244,6 +249,32 @@ map_fill_columns <- function(df) {
   out
 }
 
+
+# ---- 解析 --tag "维度=取值" 并应用 ----
+parse_cli_tags <- function(tag_args) {
+  if (is.null(tag_args) || length(tag_args) == 0) return(NULL)
+  dims <- character(0); vals <- character(0)
+  for (tg in tag_args) {
+    parts <- strsplit(as.character(tg), "=", fixed = TRUE)[[1]]
+    if (length(parts) < 2 || !nzchar(trimws(parts[1]))) {
+      fail(sprintf("--tag 格式应为 维度=取值，收到：%s", tg))
+    }
+    dims <- c(dims, trimws(parts[1]))
+    vals <- c(vals, trimws(paste(parts[-1], collapse = "=")))
+  }
+  data.frame(dim = dims, dim_value = vals, stringsAsFactors = FALSE)
+}
+
+survey_apply_cli_tags <- function(task_id, codes = NULL, fieldids = NULL) {
+  tags <- parse_cli_tags(opt$tag)
+  flag <- if (!is.null(opt$flag) && identical(opt$flag, "good")) "good" else NULL
+  if (is.null(tags) && is.null(flag)) return(invisible(NULL))
+  applySurveyTags(task_id, codes = codes, fieldids = fieldids, tags = tags,
+                   flag = flag, db_path = db_path)
+  if (!is.null(flag)) cat("已打星（整体评价=好）\n")
+  if (!is.null(tags)) cat("已写入维度：", paste(tags$dim, tags$dim_value, sep = "=", collapse = ", "), "\n", sep = "")
+}
+
 # ==============================================================================
 # 分发
 # ==============================================================================
@@ -324,6 +355,9 @@ switch(opt$cmd,
     }
     res_add <- addSurveyNotes(opt$task, mapped, db_path = db_path, force = opt$force)
     cat("已写入 ", res_add$written, " 条备注（任务 ", opt$task, "）\n", sep = "")
+    if (!is.null(opt$flag) || !is.null(opt$tag)) {
+      survey_apply_cli_tags(opt$task, NULL, mapped$fieldid)
+    }
   } else {
     if (is.null(opt$code)) fail("需要 --code <编号> 或 --file <文件>")
     if (is.null(opt$text)) fail("需要 --text <备注文本>")
@@ -332,6 +366,7 @@ switch(opt$cmd,
                                          stringsAsFactors = FALSE),
                               db_path = db_path, force = opt$force)
     cat("已写入 ", res_add$written, " 条备注（任务 ", opt$task, "）\n", sep = "")
+    survey_apply_cli_tags(opt$task, opt$code)
   }
   invisible(NULL)
 },
@@ -484,6 +519,26 @@ switch(opt$cmd,
   } else {
     deleteSurveyTask(opt$task, db_path, force = opt$force)
     cat("已删除任务 ", opt$task, "\n", sep = "")
+  }
+  invisible(NULL)
+},
+
+"list-good" = {
+  good <- listSurveyGoodMaterials(experiment_id = opt$exp, db_path = db_path)
+  if (nrow(good) == 0) {
+    cat("还没有判为好材料\n")
+  } else {
+    show <- data.frame(
+      试验   = good$experiment_name,
+      期次   = ifelse(is.na(good$stage), "-", good$stage),
+      日期   = good$survey_date,
+      编号   = good$code,
+      品种名 = good$name,
+      备注   = ifelse(is.na(good$note), "-", good$note),
+      stringsAsFactors = FALSE
+    )
+    print_table(show)
+    cat("\n共判出 ", nrow(show), " 份好材料\n", sep = "")
   }
   invisible(NULL)
 },

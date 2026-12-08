@@ -38,6 +38,27 @@ SURVEY_EXP_TYPE_BY_TABLE <- c(
 
 SURVEY_DEFAULT_TRAIT <- "TianJianBeiZhu"
 
+# ---- 结构化评价维度 ----
+# 一句话常常同时说好几件事（"熟得早、粒大、抗性好"），拆成"维度 + 取值"多行，
+# 原话仍然完整保留在 survey_task_values.value_text 里。
+# 维度清单不是封闭的：界面可以自定义新维度，不用改表。
+SURVEY_DIM_DICT <- list(
+  "整体评价" = c("好", "优异材料", "一般", "重点关注"),
+  "熟期"     = c("早", "中", "晚"),
+  "粒大小"   = c("大粒", "小粒"),
+  "抗性"     = c("抗病好", "不抗", "感病", "感虫"),
+  "叶大小"   = c("大叶", "小叶"),
+  "株高"     = c("高", "矮"),
+  "底荚高"   = c("高", "低"),
+  "株型"     = c("收敛", "松散"),
+  "倒伏"     = c("无", "轻", "重")
+)
+
+SURVEY_FLAG_DIM <- "整体评价"      # ★ 对应的维度
+SURVEY_FLAG_VALUE <- "好"           # ★ 对应的取值
+SURVEY_STAR_SYMBOL <- " ⭐"         # 写进记录本的符号（与生产库手写备注风格统一）
+SURVEY_DEFAULT_GOOD_TEXT <- "表现好" # 只打星没写正文时的默认正文
+
 
 # =============================================================================
 # 建表
@@ -104,15 +125,30 @@ ensureSurveyTables <- function(con) {
       UNIQUE(task_id, fieldid, trait_name)
     )")
 
-  # 存量库补列（老版本建的表没有 experiment_id）
+  # 结构化评价维度：一次说多件事 → 拆成"维度 + 取值"多行；原话仍在 values 里
+  DBI::dbExecute(con, "
+    CREATE TABLE IF NOT EXISTS survey_task_tags (
+      tag_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id    TEXT NOT NULL,
+      fieldid    TEXT NOT NULL,
+      dim        TEXT NOT NULL,
+      dim_value  TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(task_id, fieldid, dim)
+    )")
+
+  # 存量库补列（老版本建的表没有 experiment_id / prev_text）
   ensureSurveyColumns(con, "survey_tasks", c(experiment_name = "TEXT", place = "TEXT",
                                              stage = "TEXT", note = "TEXT", created_by = "TEXT"))
-  ensureSurveyColumns(con, "survey_task_items", c(experiment_id = "TEXT"))
-  ensureSurveyColumns(con, "survey_task_values", c(survey_date = "TEXT"))
+  ensureSurveyColumns(con, "survey_task_items", c(experiment_id = "TEXT", prev_text = "TEXT"))
+  ensureSurveyColumns(con, "survey_task_values", c(survey_date = "TEXT", prev_text = "TEXT"))
 
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_survey_tasks_exp ON survey_tasks(experiment_id)")
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_survey_items_task ON survey_task_items(task_id)")
   DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_survey_values_task ON survey_task_values(task_id)")
+  DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_survey_tags_task ON survey_task_tags(task_id)")
+  DBI::dbExecute(con, "CREATE INDEX IF NOT EXISTS idx_survey_tags_dim ON survey_task_tags(dim, dim_value)")
 
   invisible(TRUE)
 }
@@ -167,42 +203,76 @@ parseCodeSpec <- function(spec) {
   unique(codes[nzchar(codes)])
 }
 
-#' 显示用：备注后面跟调查日期
+#' 显示用：备注后面跟调查日期（界面展示用，不写进记录本）
 fmtSurveyNote <- function(text, date) {
   if (is.null(text) || is.na(text) || !nzchar(trimws(text))) return("")
   paste0(trimws(text), "（", date, "）")
 }
 
-#' 落库用：每轮一行 "[日期] 内容"
-surveyNoteLine <- function(date, text) {
-  paste0("[", date, "] ", trimws(text))
+#' 日期标签：YYYY-MM-DD → MM-DD（试验报告「田间评价时间线」的约定）
+#' 写进记录本的轮次标签用 MM-DD，结构化表 survey_date 仍存完整日期
+surveyDateTag <- function(date) {
+  d <- trimws(as.character(date))
+  m <- regmatches(d, regexec("^([0-9]{4})-([0-9]{2})-([0-9]{2})", d))[[1]]
+  if (length(m) >= 4) return(paste0(m[3], "-", m[4]))
+  if (grepl("^[0-9]{2}-[0-9]{2}$", d)) return(d)
+  d
 }
 
-#' 从 "[2026-12-08] xxx" 里取日期，不是这个格式返回 NA
+#' 落库用：每轮一行 "MM-DD｜正文"（与报告管线和生产库既有手写备注同格式）
+surveyNoteLine <- function(date, text) {
+  paste0(surveyDateTag(date), "｜", trimws(text))
+}
+
+#' 从 "MM-DD｜xxx" 里取日期标签，不是这个格式返回 NA
 surveyNoteLineDate <- function(line) {
-  m <- regmatches(line, regexec("^\\[([0-9]{4}-[0-9]{2}-[0-9]{2})\\]", line))[[1]]
+  m <- regmatches(line, regexec("^([0-9]{2}-[0-9]{2})｜", line))[[1]]
   if (length(m) < 2) return(NA_character_)
   m[2]
 }
 
-#' 把新一轮的备注并进旧文本：旧文本里属于本工具的轮次行替换掉，手写内容保留
-mergeSurveyNoteText <- function(old_value, lines) {
+#' 剥掉 "MM-DD｜" 前缀，只留正文
+surveyNoteLineText <- function(line) {
+  sub("^[0-9]{2}-[0-9]{2}｜\\s*", "", line)
+}
+
+#' 渲染正文：判为"好"的追加 ⭐（与生产库既有手写备注风格统一）
+surveyRenderText <- function(value_text, is_good = FALSE) {
+  txt <- trimws(as.character(value_text))
+  if (is.na(txt) || !nzchar(txt)) return("")
+  if (isTRUE(is_good)) paste0(txt, SURVEY_STAR_SYMBOL) else txt
+}
+
+#' 把新一轮的备注并进旧文本。
+#'
+#' 旧行被替换的条件是**精确匹配**：日期标签 ∈ 我们记录过的日期 **且** 正文 ∈
+#' 我们写过的正文集合（当前渲染文本 ∪ 上一版渲染文本 prev_text）。
+#' 只按日期删会误伤用户手写的行——生产库里的手写备注同样是 "MM-DD｜正文" 格式。
+#'
+#' @param our_texts 我们写过的正文集合（含上一版），不传则从 lines 里剥
+mergeSurveyNoteText <- function(old_value, lines, our_texts = NULL) {
   old_lines <- character(0)
   if (!is.null(old_value) && !is.na(old_value) && nzchar(trimws(old_value))) {
-    old_lines <- trimws(strsplit(old_value, "\n", fixed = TRUE)[[1]])
+    # 轮次分隔：；(报告约定) 和换行(早期版本) 都算
+    old_lines <- trimws(unlist(strsplit(old_value, "[；\n]")))
     old_lines <- old_lines[nzchar(old_lines)]
   }
   lines <- lines[!is.na(lines) & nzchar(trimws(lines))]
 
+  if (is.null(our_texts)) {
+    our_texts <- vapply(lines, surveyNoteLineText, character(1), USE.NAMES = FALSE)
+  }
   our_dates <- vapply(lines, surveyNoteLineDate, character(1), USE.NAMES = FALSE)
+
   is_ours <- vapply(old_lines, function(l) {
     d <- surveyNoteLineDate(l)
-    !is.na(d) && d %in% our_dates
+    if (is.na(d) || !(d %in% our_dates)) return(FALSE)
+    surveyNoteLineText(l) %in% our_texts
   }, logical(1), USE.NAMES = FALSE)
 
   out <- c(old_lines[!is_ours], lines)
   if (length(out) == 0) return("")
-  paste(out, collapse = "\n")
+  paste(out, collapse = "；")
 }
 
 #' 生成唯一 task_id：SFT_20261208093000_a1b2
@@ -335,6 +405,210 @@ resolveCodesInPlots <- function(plots, want) {
                  paste(utils::capture.output(print(cand, row.names = FALSE)), collapse = "\n")))
   }
   hit[order(suppressWarnings(as.numeric(hit$code)), hit$code, na.last = TRUE), , drop = FALSE]
+}
+
+
+# =============================================================================
+# 结构化评价维度（survey_task_tags）
+# =============================================================================
+
+#' 读某个编号的维度行
+getSurveyItemTags <- function(task_id, fieldid, db_path = defaultDbPath()) {
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  DBI::dbGetQuery(con, "
+    SELECT dim, dim_value FROM survey_task_tags
+     WHERE task_id = ? AND fieldid = ? ORDER BY dim",
+    params = list(task_id, fieldid))
+}
+
+#' 该编号是否判为"整体评价=好"（即 ★）
+surveyItemIsGood <- function(con, task_id, fieldid) {
+  n <- DBI::dbGetQuery(con, "
+    SELECT COUNT(*) n FROM survey_task_tags
+     WHERE task_id = ? AND fieldid = ? AND dim = ? AND dim_value = ?",
+    params = list(task_id, fieldid, SURVEY_FLAG_DIM, SURVEY_FLAG_VALUE))$n[1]
+  n > 0
+}
+
+#' 该编号当前渲染出来的正文（原话 + ⭐）
+surveyItemRenderedText <- function(con, task_id, fieldid,
+                                   trait_name = SURVEY_DEFAULT_TRAIT) {
+  v <- DBI::dbGetQuery(con, "
+    SELECT value_text FROM survey_task_values
+     WHERE task_id = ? AND fieldid = ? AND trait_name = ?",
+    params = list(task_id, fieldid, trait_name))
+  if (nrow(v) == 0) return(NA_character_)
+  surveyRenderText(v$value_text[1], surveyItemIsGood(con, task_id, fieldid))
+}
+
+#' 取"当前渲染文本"（只读，不改库）
+#' 改动之前先拿到它，回写时靠它精确匹配掉旧行
+#'（否则改内容 / 取消星标会在记录本里留下残影）
+currentSurveyRenderedText <- function(con, task_id, fieldid,
+                                       trait_name = SURVEY_DEFAULT_TRAIT) {
+  surveyItemRenderedText(con, task_id, fieldid, trait_name)
+}
+
+#' 把"上一版渲染文本"记到 values.prev_text（值行本身不被替换时用）
+recordSurveyPrevText <- function(con, task_id, fieldid,
+                                 trait_name = SURVEY_DEFAULT_TRAIT) {
+  rendered <- currentSurveyRenderedText(con, task_id, fieldid, trait_name)
+  if (is.na(rendered) || !nzchar(rendered)) return(invisible(NULL))
+  DBI::dbExecute(con, "
+    UPDATE survey_task_values SET prev_text = ?
+     WHERE task_id = ? AND fieldid = ? AND trait_name = ?",
+    params = list(rendered, task_id, fieldid, trait_name))
+  invisible(rendered)
+}
+
+#' 写维度（覆盖式：同一任务同一编号的同一维度只有一个取值）
+#' @param tags data.frame(dim=, dim_value=) 或 named list
+setSurveyItemTags <- function(task_id, fieldid, tags = NULL, db_path = defaultDbPath()) {
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  item <- DBI::dbGetQuery(con, "SELECT item_id FROM survey_task_items WHERE task_id = ? AND fieldid = ?",
+                          params = list(task_id, fieldid))
+  if (nrow(item) == 0) stop(sprintf("任务 %s 里没有编号 %s", task_id, fieldid))
+
+  if (is.null(tags) || length(tags) == 0) return(invisible(NULL))
+  if (!is.data.frame(tags)) {
+    tags <- data.frame(dim = names(tags), dim_value = unlist(tags, use.names = FALSE),
+                       stringsAsFactors = FALSE)
+  }
+  if (!all(c("dim", "dim_value") %in% names(tags))) {
+    stop("tags 需要 dim 与 dim_value 两列")
+  }
+  tags$dim <- trimws(as.character(tags$dim))
+  tags$dim_value <- trimws(as.character(tags$dim_value))
+
+  now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  recordSurveyPrevText(con, task_id, fieldid)
+
+  DBI::dbWithTransaction(con, {
+    for (i in seq_len(nrow(tags))) {
+      if (!nzchar(tags$dim[i])) next
+      DBI::dbExecute(con, "
+        INSERT OR REPLACE INTO survey_task_tags
+          (task_id, fieldid, dim, dim_value, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)",
+        params = list(task_id, fieldid, tags$dim[i],
+                      if (is.na(tags$dim_value[i])) NA_character_ else tags$dim_value[i],
+                      now, now))
+    }
+  })
+  invisible(getSurveyItemTags(task_id, fieldid, db_path))
+}
+
+#' 打星 / 取消打星（= 写/删「整体评价」维度）
+#' 只打星没写正文时，用默认正文兜底，保证记录本里看得见
+setSurveyItemFlag <- function(task_id, fieldid, good = TRUE, db_path = defaultDbPath()) {
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  item <- DBI::dbGetQuery(con, "SELECT item_id FROM survey_task_items WHERE task_id = ? AND fieldid = ?",
+                          params = list(task_id, fieldid))
+  if (nrow(item) == 0) stop(sprintf("任务 %s 里没有编号 %s", task_id, fieldid))
+
+  now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+
+  if (isTRUE(good)) {
+    v <- DBI::dbGetQuery(con, "
+      SELECT value_id, value_text FROM survey_task_values
+       WHERE task_id = ? AND fieldid = ? AND trait_name = ?",
+      params = list(task_id, fieldid, SURVEY_DEFAULT_TRAIT))
+    if (nrow(v) == 0) {
+      DBI::dbExecute(con, "
+        INSERT INTO survey_task_values
+          (task_id, fieldid, trait_name, value_text, survey_date, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)",
+        params = list(task_id, fieldid, SURVEY_DEFAULT_TRAIT, SURVEY_DEFAULT_GOOD_TEXT,
+                      task_date_of(con, task_id), now, now))
+    }
+    setSurveyItemTags(task_id, fieldid,
+                      data.frame(dim = SURVEY_FLAG_DIM, dim_value = SURVEY_FLAG_VALUE,
+                                 stringsAsFactors = FALSE),
+                      db_path = db_path)
+  } else {
+    recordSurveyPrevText(con, task_id, fieldid)
+    DBI::dbExecute(con, "DELETE FROM survey_task_tags WHERE task_id = ? AND fieldid = ? AND dim = ?",
+                    params = list(task_id, fieldid, SURVEY_FLAG_DIM))
+  }
+  invisible(TRUE)
+}
+
+#' 任务的调查日期（打星时兜底建值要用）
+task_date_of <- function(con, task_id) {
+  d <- DBI::dbGetQuery(con, "SELECT survey_date FROM survey_tasks WHERE task_id = ?",
+                       params = list(task_id))$survey_date[1]
+  if (is.na(d)) format(Sys.Date(), "%Y-%m-%d") else d
+}
+
+#' 维度字典（界面下拉用）
+listSurveyDimensions <- function() {
+  SURVEY_DIM_DICT
+}
+
+#' 给一批编号打维度 / 打星（按编号定位，任务内）
+#' @param codes 编号（字符串向量）
+#' @param tags data.frame(dim=, dim_value=) 或 named list
+#' @param flag "good" 打星 / NULL 不动
+applySurveyTags <- function(task_id, codes = NULL, fieldids = NULL, tags = NULL,
+                            flag = NULL, db_path = defaultDbPath()) {
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  items <- DBI::dbGetQuery(con, "SELECT fieldid, code FROM survey_task_items WHERE task_id = ?",
+                          params = list(task_id))
+  if (nrow(items) == 0) stop(sprintf("任务 %s 没有编号", task_id))
+
+  if (is.null(fieldids)) {
+    if (is.null(codes)) stop("codes 与 fieldids 至少给一个")
+    codes <- normalizeSurveyCode(codes)
+    if (any(duplicated(items$code))) stop("本任务内编号不唯一，请改用 fieldid")
+    idx <- match(codes, items$code)
+    if (any(is.na(idx))) {
+      stop(sprintf("编号不在本任务里：%s", paste(unique(codes[is.na(idx)]), collapse = ", ")))
+    }
+    fieldids <- items$fieldid[idx]
+  }
+
+  if (!is.null(flag) && identical(flag, "good")) {
+    for (fid in fieldids) setSurveyItemFlag(task_id, fid, TRUE, db_path = db_path)
+  }
+  if (!is.null(tags) && nrow(tags) > 0) {
+    for (fid in fieldids) setSurveyItemTags(task_id, fid, tags, db_path = db_path)
+  }
+  invisible(fieldids)
+}
+
+#' 好材料榜：所有判为「整体评价=好」的材料（可跨任务、跨试验聚合）
+listSurveyGoodMaterials <- function(experiment_id = NULL, db_path = defaultDbPath()) {
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  where <- "tg.dim = ? AND tg.dim_value = ?"
+  params <- list(SURVEY_FLAG_DIM, SURVEY_FLAG_VALUE)
+  if (!is.null(experiment_id) && nzchar(experiment_id)) {
+    where <- paste(where, "AND t.experiment_id = ?")
+    params <- c(params, list(experiment_id))
+  }
+
+  DBI::dbGetQuery(con, sprintf("
+    SELECT t.experiment_id, t.experiment_name, t.stage, t.survey_date,
+           tg.task_id, i.fieldid, i.code, i.name,
+           v.value_text AS note
+      FROM survey_task_tags tg
+      JOIN survey_tasks t ON t.task_id = tg.task_id
+      JOIN survey_task_items i ON i.task_id = tg.task_id AND i.fieldid = tg.fieldid
+      LEFT JOIN survey_task_values v
+             ON v.task_id = tg.task_id AND v.fieldid = tg.fieldid
+            AND v.trait_name = '%s'
+     WHERE %s
+     ORDER BY t.survey_date DESC, CAST(i.code AS REAL)", SURVEY_DEFAULT_TRAIT, where),
+    params = params)
 }
 
 
@@ -559,17 +833,22 @@ addSurveyNotes <- function(task_id, notes, db_path = defaultDbPath(),
       val <- notes$value_text[i]
       if (is.na(val) || !nzchar(trimws(val))) {
         # 空值 = 清掉本轮这个编号的记录
+        recordSurveyPrevText(con, task_id, fid, trait_name)
         DBI::dbExecute(con, "
           DELETE FROM survey_task_values
            WHERE task_id = ? AND fieldid = ? AND trait_name = ?",
           params = list(task_id, fid, trait_name))
         next
       }
+      # 改值前先取"上一版渲染文本"，随新行一起写进去
+      #（INSERT OR REPLACE 会整行替换，prev_text 必须显式带上，否则会被冲掉）
+      prev <- currentSurveyRenderedText(con, task_id, fid, trait_name)
+      if (is.na(prev)) prev <- NA_character_   # DBI 参数不能是 NULL
       DBI::dbExecute(con, "
         INSERT OR REPLACE INTO survey_task_values
-          (task_id, fieldid, trait_name, value_text, survey_date, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)",
-        params = list(task_id, fid, trait_name, trimws(val), survey_date, now, now))
+          (task_id, fieldid, trait_name, value_text, survey_date, prev_text, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        params = list(task_id, fid, trait_name, trimws(val), survey_date, prev, now, now))
       DBI::dbExecute(con, "
         UPDATE survey_task_items SET status = 'filled', updated_at = ?
          WHERE task_id = ? AND fieldid = ?", params = list(now, task_id, fid))
@@ -618,7 +897,8 @@ mergeSurveyNotes <- function(experiment_id, db_path = defaultDbPath(), task_id =
   old_map <- setNames(src$old_value, src$fieldid)
 
   # 各轮的值
-  q_vals <- "SELECT v.value_id, v.fieldid, v.trait_name, v.value_text, v.survey_date
+  q_vals <- "SELECT v.value_id, v.task_id, v.fieldid, v.trait_name, v.value_text,
+                    v.survey_date, v.prev_text
                FROM survey_task_values v
                JOIN survey_tasks t ON t.task_id = v.task_id
               WHERE t.experiment_id = ?"
@@ -633,19 +913,46 @@ mergeSurveyNotes <- function(experiment_id, db_path = defaultDbPath(), task_id =
     vals <- vals[order(vals$fieldid, vals$survey_date, vals$value_id), , drop = FALSE]
   }
 
+  # 维度行：判断哪些轮次判为"好"（要带 ⭐）
+  q_tags <- "SELECT tg.task_id, tg.fieldid, tg.dim, tg.dim_value
+               FROM survey_task_tags tg
+               JOIN survey_tasks t ON t.task_id = tg.task_id
+              WHERE t.experiment_id = ?"
+  params_tags <- list(experiment_id)
+  if (!is.null(task_id) && nzchar(task_id)) {
+    q_tags <- paste(q_tags, "AND tg.task_id = ?")
+    params_tags <- c(params_tags, list(task_id))
+  }
+  tags <- survey_query(con, q_tags, params = params_tags)
+  good_keys <- character(0)
+  if (nrow(tags) > 0) {
+    is_good_row <- tags$dim == SURVEY_FLAG_DIM & tags$dim_value == SURVEY_FLAG_VALUE
+    good_keys <- paste(tags$task_id[is_good_row], tags$fieldid[is_good_row], sep = "\r")
+  }
+  if (nrow(vals) > 0) {
+    vals$is_good <- paste(vals$task_id, vals$fieldid, sep = "\r") %in% good_keys
+  }
+
   rows <- lapply(seq_len(nrow(items)), function(i) {
     fid <- items$fieldid[i]
     mine <- vals[vals$fieldid == fid, , drop = FALSE]
     lines <- character(0)
+    our_texts <- character(0)
     if (nrow(mine) > 0) {
-      lines <- vapply(seq_len(nrow(mine)), function(k) {
-        surveyNoteLine(mine$survey_date[k], mine$value_text[k])
+      rendered <- vapply(seq_len(nrow(mine)), function(k) {
+        surveyRenderText(mine$value_text[k], mine$is_good[k])
       }, character(1))
+      lines <- vapply(seq_len(nrow(mine)), function(k) {
+        surveyNoteLine(mine$survey_date[k], rendered[k])
+      }, character(1))
+      # 我们写过的正文：当前渲染文本 ∪ 上一版渲染文本（prev_text）
+      prev_texts <- mine$prev_text[!is.na(mine$prev_text) & nzchar(mine$prev_text)]
+      our_texts <- unique(c(rendered, prev_texts))
     }
     old <- if (fid %in% names(old_map)) unname(old_map[fid]) else ""
     list(fieldid = fid, code = items$code[i], name = items$name[i],
          old_value = old,
-         new_value = mergeSurveyNoteText(old, lines),
+         new_value = mergeSurveyNoteText(old, lines, our_texts = our_texts),
          n_rounds = nrow(mine))
   })
 

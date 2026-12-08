@@ -17,9 +17,13 @@
 | `app.R` 挂载模块 | ✅ 改动（1 行 source） |
 | `scripts/survey_task.R` CLI（11 个子命令） | ✅ 新增 |
 | `migrate_survey_tasks.R` 存量库补表脚本 | ✅ 新增 |
-| `tests/test_survey_tasks.R` testthat 用例 | ✅ 新增，**84 项全绿** |
+| `tests/test_survey_tasks.R` testthat 用例 | ✅ 新增，**100 项全绿** |
 | `--place` 地点过滤（多点试验同编号在多地各一条） | ✅ 计划外新增 |
 | 任务开/关状态（`--close-task` / `--reopen-task` / `--status` 筛选 / 防误改） | ✅ 计划外新增 |
+
+> **后续变更（Phase 5 引入）**：写回记录本的文本格式由 `[2026-12-08] 正文` 改为
+> `12-08｜正文`（试验报告「田间评价时间线」只认这个格式），并新增结构化评价维度表
+> `survey_task_tags`。详见 `phases/03-field-survey-ui/03-PLAN.md`。
 
 ### 验证结果（全部在生产库的**在线备份副本**上跑，正式库未被写入）
 

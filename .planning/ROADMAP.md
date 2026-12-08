@@ -34,3 +34,15 @@
 ### 后续（暂不排期）
 - Shiny UI「田间调查」页
 - 扩到第 2 个性状，验证模板可复制
+
+## Phase 5 — 田间调查 UI（电脑端）
+**目标**：把 CLI 能力做成 Shiny 页面（填值 + ★ 标记、好材料榜、回写预览）
+**详细方案**：[`phases/03-field-survey-ui/03-PLAN.md`](phases/03-field-survey-ui/03-PLAN.md)
+
+### 步骤
+1. **Phase A（先修格式）**：写回格式改报告管线认的 `MM-DD｜正文` + `；` 分隔；
+   合并删除规则改精确匹配（防误删手写备注）；加 `flag` / `prev_text` 列；迁移已有 3 条
+2. Phase B：CLI 同步 `--flag`
+3. Phase C：UI 视图 1（任务列表 + 填值 + ★ 一键标记）
+4. Phase D：UI 视图 2（好材料榜）+ 视图 3（回写预览）
+5. Phase E：联调 + 报告时间线实测
