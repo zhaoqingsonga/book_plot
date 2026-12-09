@@ -6,6 +6,13 @@ data/*.sqlite-journal
 data/*.sync-conflict-*
 data/_analysis.json
 
+# 本地备份与同步冲突文件（体积大 / 可重建，不入库）
+# 例：data/field_book.sqlite.bak-20261208-085745（约 400MB 一个）、app.R.bak-20261129-113004
+*.bak
+*.bak-*
+*.bak.*
+*.sync-conflict-*
+
 # macOS
 .DS_Store
 
