@@ -1,17 +1,44 @@
 ---
 name: book-plot-plan-storage-slimming
-description: book_plot 田间种植/排布相关的总纲 skill。含 ①designplot 模块已从 app.R 摘除、拆成独立软件 ~/GitHub/designplot2026（各自独立库，互不相通）②排布数据膨胀与瘦身 ③种植撤销栈。当用户说「XX 功能/tab 不见了」「田间规划没了」「数据库膨胀」「镜像太多」「回撤占空间」「能不能不存排布」时使用。
+description: book_plot 排布与存储瘦身总纲：排布正源判定、库膨胀瘦身、种植撤销栈。
 ---
 
 # book_plot 排布存储瘦身与实时复算（B 方案）
 
 项目：`/Users/m4/GitHub/book_plot`。读库规矩见 skill `book-plot-field-book`（`immutable=1`，先看 `-wal` 是否 0 字节）。
+项目契约：`~/GitHub/book_plot/CONTEXT.md`（读什么/能改什么/做出什么/怎么验/Do NOT）。
+
+**⚠️ 本 skill 里的所有行数/体积都是带日期的快照**（多为 2026-11-28~29 实测）。库在长，数字会变 ——
+**任何「核验/判活/对比」都先查当前基线**，别拿这里的数字当判据。
 
 ## 零、⚠️ 先读：designplot 模块曾于 2026-10-28 被摘出 app.R，**2026-11-29 已恢复**
 
 > **当前状态：已恢复。** book_plot 的「田间种植」tab 已重新挂上（田间规划 / 种植试验 / 种植展示 /
 > 播种列表 / 田间布局图 五个子 tab 全在），仍读 `data/field_book.sqlite`。
 > 恢复前的历史背景与操作细节见本节末尾「把种植功能恢复回 book_plot」。
+
+### ⭐⭐ 排布正源是 `book_plot/shared/designplot/`，不是独立软件 designplot2026
+
+**独立软件 `~/GitHub/designplot2026` 是 2026-04 抽出去后停更的旧分叉，不是正在用的那个。**
+（它自己也有契约：`~/GitHub/designplot2026/CONTEXT.md`，写成「冻结的旧分叉」定位，含它的已知问题与读库坑。）
+判据（**三条独立证据，全部实测过**）：
+
+| 证据 | book_plot 侧 | designplot2026 侧 |
+|---|---|---|
+| **谁在加载它** | `app.R` 第 52-57 行 `source()` 了全部 6 个文件 | 无人加载 |
+| **数据还在长吗** | `plan_runs` 从 2026-04-21 一直到 **2026-11-29**（365 个 plan） | `plan_runs` **全部停在 2026-04-17**（41 个 plan），此后 8 个月零新增 |
+| **进程在跑吗** | pm2 `book-plot` online | 不在 pm2 里、端口 3939/3838 无监听 |
+
+**代码量也对得上**：book_plot 侧 `sqlite_persistence.R` 2151 行 / `app_server.R` 2669 行，
+designplot2026 侧只有 1146 / 1947 行；5 个同名文件**内容全不相同**（md5 逐一比对）——
+**designplot2026 是 book_plot 的旧快照，不是镜像**。
+
+⇒ **用户问「bookplot 和 designplot2026 有什么区别」「我记得当时合并了」时**：
+合并**确实发生过**（2026-11-29 `feat: 恢复「田间种植」入口`），方向是**合并回 book_plot**。
+用上表三条证据回答，别凭印象。
+
+⇒ **别被「独立仓库 + 自己的库 + 零文档」骗了** —— 孤儿副本往往长得更像正式项目。
+判「哪份是活的」看三条：**谁 source 它 / 数据最新到哪天 / pm2 里有没有它**（详见 skill `cross-project-workflow` 铁律 1·三证据判活）。
 
 `app.R` 原第 47-52 行注释掉的整个 designplot 加载块，上方写明原因：
 
@@ -47,21 +74,27 @@ description: book_plot 田间种植/排布相关的总纲 skill。含 ①designp
 
 `shared/designplot/` 下 6 个 .R **一直在，只是不被 source**。纯函数仍可手动 source 跑（§二 探针脚本就是这么工作的）。
 
-### 独立软件 `~/GitHub/designplot2026`
+### 独立软件 `~/GitHub/designplot2026`（**当前状态：停更的旧分叉，不是正源**）
 
 | 项 | 值 |
 |---|---|
 | 路径 | `/Users/m4/GitHub/designplot2026` |
-| 端口 | **3939**（book_plot 是 3681） |
+| 端口 | 3939（book_plot 是 3681） |
 | 入口 | `run.sh` → `run_lan.R`；`designplot.R` 是源码装载器 |
-| 代码 | `R/`（app_server / app_ui / constants / core_design / parsers / sqlite_persistence） |
-| **库** | `data/designplot.sqlite` —— **67 MB，与 field_book.sqlite 毫无关系** |
+| 代码 | `R/`（app_server / app_ui / constants / core_design / parsers / sqlite_persistence），**是 book_plot 侧 4 月的旧快照** |
+| **库** | `data/designplot.sqlite` —— 70 MB，**排布数据停在 2026-04-17** |
 | schema | `SCHEMA_VERSION <- 2L`（book_plot 侧已到 v8） |
-| pm2 | **当前未运行**（pm2 里只有 book-plot / soy-cross-lan） |
+| pm2 | **未运行**（pm2 里只有 book-plot / soy-cross-lan） |
+| 启动 | **只能手工起**（`./run.sh` 或 `Rscript run_local.R`）；仓库内的 `ecosystem.config.js` 路径已失效（指 `~/Documents/GitHub/...`，该目录不存在） |
 
 `defaultSqlitePath()` 写死 `file.path("data", "designplot.sqlite")`，**相对路径 = 跟着 cwd 走**。
 
-### 🚨 最大的坑：两个库互不相通
+### 🚨 最大的坑：两个库互不相通（历史事实；**当前状态已变**）
+
+> **⚠️ 本节讲的是「designplot 独立软件活着时」的历史。2026-11-29 种植功能已合并回 book_plot，
+> 日常排布写的是 `field_book.sqlite`；`designplot2026` 已停更 8 个月。**
+> **⇒ 现在只会在 designplot2026 里看不到 book_plot 排过的历史，是因为它被冻结了，不是因为两个库要同步。**
+> 下面三条处置路线（A 改路径 / B 取消注释 / C 写迁移）是**当时**的分岔；**B 已执行**，A/C 不再需要。
 
 book_plot 的 `field_book.sqlite`（402 MB）里有 5 个 `field_models`、30 个 `experiment_plant_runs`、359 条 `plan_runs`。
 独立软件的 `designplot.sqlite`（67 MB）里**一条都没有** —— 它在拿空库从零开始。schema 也不兼容（v2 vs v8）。
@@ -351,7 +384,8 @@ CREATE TABLE plan_materials (
 迁移写在 `initDesignplotDb()` 的 `if (current_ver < 7L)` 段，`SCHEMA_VERSION <- 7L`。
 **迁移执行方式**：`source()` 那个 R 文件后直接调 `connectDesignplotDb()` + `initDesignplotDb()`，
 不启动 Shiny（脚本见 `scripts/apply_schema_v7.R`）。迁移后必须核 4 个数字
-（359 / 858368 / 320639 / 30）+ `PRAGMA integrity_check` == ok。
+（**基线数字会变**，2026-12-10 实测：`plan_runs` 365 / `plan_slots` 864368 / `plant_assignments` 320639 / `experiment_plant_runs` 30）+ `PRAGMA integrity_check` == ok。
+**⇒ 迁移后核验前先查当前基线，别拿旧数字当判据**（数据在长，数字每次都不一样）。
 
 > `initDesignplotDb()` 是一长串 `if (current_ver < N)`，用 patch 追加新版本段时
 > **很容易把函数收尾的 `}` 吃掉**。追加后立刻 `parse()` 验语法。

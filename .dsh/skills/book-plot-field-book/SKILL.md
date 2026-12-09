@@ -48,6 +48,36 @@ con = sqlite3.connect("file:/Users/m4/GitHub/book_plot/data/field_book.sqlite?im
 
 ⚠️ `immutable=1` 的代价：它让 SQLite 假装这不是 WAL，**看不见 `-wal`**。当前 `data/` 下**没有** `-wal`/`-shm`，所以数据是完整的；一旦有未 checkpoint 的写入，`immutable=1` 会**静默读到旧数据**。用之前先 `ls data/field_book.sqlite-wal` 确认。
 
+### ⚠️ `immutable=1` 之后**不要在同一连接里跑 `PRAGMA table_info`**（实测，会把后续查询打成假报障）
+
+`immutable=1` 连接一旦执行过 `PRAGMA table_info('某表')`，**同一连接里后续 `SELECT ... FROM 该表` 会报
+`no such table: 该表`** —— 而该表明明在 `sqlite_master` 里、明明有行、`PRAGMA integrity_check` 报 ok。
+
+**⇒ 这是读法造成的假报障，不是库损坏。** 实测对照（同一库同一张表）：
+
+| 读法 | 结果 |
+|---|---|
+| `immutable=1`，直接 `SELECT COUNT(*)` | ✅ 正常行数 |
+| `immutable=1`，**先** `PRAGMA table_info` **再** SELECT | ❌ **no such table** |
+| `mode=ro`，直接 SELECT | ✅ 正常行数 |
+| `mode=ro`，先 PRAGMA 再 SELECT | ✅ 正常行数 |
+
+**⇒ 两条纪律**：
+1. **要么直接查表，要么用 `mode=ro`；用了 `immutable=1` 就不要在同一连接跑 `PRAGMA table_info`。**
+   要看表结构 ⇒ **另开一个连接**去跑 PRAGMA，别复用。
+2. **看到 `no such table` 先怀疑读法，别宣布库坏了。** 复核手段（两条独立路径，得出同一结论才算结论）：
+   ```bash
+   sqlite3 -readonly <db> "PRAGMA integrity_check;"                       # 库是否完好
+   sqlite3 -readonly <db> "SELECT COUNT(*) FROM <表>;"                    # 独立进程重查
+   ```
+   本次差点误判「库处于不一致状态、排布明细表不可用」——两条复核都过了才作罢。
+
+**⇒ 逐表体检时**，每张表**单独开一个进程**查最稳（避免任何缓存串扰）：
+```python
+for t in tabs:
+    # 独立连接，或直接用 sqlite3 CLI 逐表查
+```
+
 ### ⚠️ `data/` 目录：我**不手搓**写，但有 sanctioned 写入口
 
 活着的 SQLite 库 + 两台机器同步 = 库损坏经典方式。这里曾留下 `field_book.sync-conflict-*.sqlite-shm` 残留。

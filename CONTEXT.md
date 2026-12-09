@@ -26,10 +26,24 @@ ls -l data/field_book.sqlite-wal
 
 **WAL 非 0 字节时 `immutable=1` 会静默读到旧数据。** 这是本项目最容易踩的坑。
 
+**⚠️ 第二个坑（2026-12-10 在 designplot2026 实测发现，同类库同样适用）**：
+**`immutable=1` 的连接里一旦跑过 `PRAGMA table_info(...)`，后续 `SELECT ... FROM <表>` 会报 "no such table"**（schema 缓存被破坏）。
+**⇒ 要么直接查表，要么用 `mode=ro`；用了 `immutable=1` 就别在同一连接里跑 `PRAGMA table_info`。**
+**⇒ 遇到 "no such table" 先怀疑读法，不是库坏了**（该库 `integrity_check` 是 ok 的）。
+
 ### 上游 / 旁系项目（数据要通的地方）
 
 - **`~/GitHub/soy_cross_v2`** —— 杂交配组库（`~/GitHub/soy_cross_v2/data/db/soy_cross.db`）。**配组结果 → 组合编号 → 本项目的田间记录**，组合编号是两边对齐的关键字段。写操作走它的 `~/GitHub/soy_cross_v2/bin/soy`，**不要直写它的库**。
-- **`~/GitHub/designplot2026`** —— **田间种植规划系统，已从本项目拆出，独立软件、独立库（`~/GitHub/designplot2026/data/designplot.sqlite`），互不相通**。排布/种植规划问题去那里，不要在本项目里找。⚠️ **它目前没有任何契约文件**（无 AGENTS/CLAUDE/CONTEXT/README），接手时需从零摸清。
+### 排布（田间种植规划）——**正源就在本项目里**
+
+- **正源：`~/GitHub/book_plot/shared/designplot/`** —— 6 个 .R 文件，由 `app.R` 第 52-57 行 `source()` 加载，
+  界面里是「田间种植」tab（田间规划 / 种植试验 / 种植展示 / 播种列表 / 田间布局图 五个子 tab）。
+  **排布、种植、撤销栈、库瘦身的问题都在这里解决，不要去别处找。**
+- **`~/GitHub/designplot2026`** —— **2026-04 抽出去后停更的旧分叉，不是正源**（数据全部停在 2026-04-17，8 个月零新增；不在 pm2 里；代码是本项目的旧快照）。
+  **2026-11-29 种植功能已合并回本项目**（`feat: 恢复「田间种植」入口`）。
+  ⇒ 详见 `~/GitHub/designplot2026/CONTEXT.md` 与 skill `book-plot-plan-storage-slimming`。
+- **本项目主库里就有排布数据**：`plan_runs` / `plan_slots` / `plant_assignments` / `field_models` 等表，
+  以及按地块名建的 `.plant` / `.sow` 表。**⇒ 排布历史在这里，不在 designplot2026。**
 
 ### 跨项目契约（规矩的真正出处）
 
@@ -127,6 +141,32 @@ ls -l data/field_book.sqlite-wal
 - ❌ **不建"试验管理"以外的表格**。产量/位次一律走分析管线。
 - ❌ **不改 `.gitignore` 里声明为不入库的东西**（`data/*.sqlite`、`分析输出/`、`graphify-out/`、`data/_backups/`、`*.bak*`、`*.sync-conflict-*`）—— 它们是**有意不入库**的，不是遗漏。
 - ❌ **不提交 `分析输出/` 与库文件**。体积大且可重建。
+
+---
+
+## 五点五、⚠️ 排布方向：`design_from_left` 不可信（复算排布的唯一坑）
+
+**2026-11-28 已查明**（原始记录在 `shared/designplot/sqlite_persistence.R` 的注释里）：
+
+- `plan_runs.design_from_left` 列**历史值不可靠** —— 全库 0/1 混杂，且用 `plant_slots` 反推，
+  **dfl=0 与 dfl=1 的排布实际都是"从右"（序号 1 在右端）**。
+- 同一天（4/27 与 5/15）出现 0/1 混合 ⇒ **历史上有多条写入路径**。
+- **⇒ 复算排布必须以 `plan_runs.actual_direction` 列为准，不能信 `design_from_left`。**
+  （`actual_direction` 是 v8 才加的列，**历史排布一条都没赶上**，所以旧数据的真实方向无法从库内自证。）
+
+**代码层的 `identical(...)` bug 已于 2026-11-28 修复**（全部改为 `isTRUE(...)`），
+**但"代码修好 ≠ 历史数据修好"** —— 新排的才是真的从左。
+
+**⇒ 验证方向/参数是否生效，走三层**（详见 skill `book-plot-plan-storage-slimming`）：
+
+1. **算法层** —— `source(constants.R)` + `source(core_design.R)` 直接调 `designPlot()` 两个方向各跑一次，
+   比 `which(m==1)` 落在左半场还是右半场。**纯函数，不开 Shiny、锁屏也能跑。**
+2. **代码层** —— `grep -rn '<旧写法>'` 看现状命中数。
+3. **数据层** —— `GROUP BY` 查实际分布 + `actual_direction` 非空率。
+
+**⇒ 三层结论常常不一致，不一致本身就是最有价值的发现**，绝不把某一层外推到全案。
+
+**⇒ 判断"某 bug 修没修"只能用 grep 现状判定**，不要引用任何文档或 skill 里的历史结论。
 
 ---
 

@@ -55,7 +55,7 @@ book_plot/
 │   ├── db_other_trials.R       # 其它试验库持久化
 │   ├── other_trials_loader.R   # 外部试验 → 主管线列结构翻译层
 │   ├── analysis/               # 分析管线 + 报告生成器（24 个 .R）
-│   └── designplot/             # 田间种植图（已拆独立软件，app.R 中不加载）
+│   └── designplot/             # 田间种植图（app.R 中已加载，2026-11-29 恢复）
 ├── scripts/                    # 命令行入口
 ├── 报告配置/trials/            # 试验级 yaml 配置
 ├── .dsh/skills/                # 项目 Skill（book-plot / trial-report-writer）

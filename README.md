@@ -14,7 +14,9 @@
 | E智导入 | 导入 E 智平台采集的质量性状数据 |
 | 其它试验 | 导入外部（区域试验）数据并单独分析 |
 
-> 田间种植设计模块已拆分为独立软件「田间试验种植规划系统」，本系统不再内置该入口。
+> 田间种植设计模块曾于 2026-04 拆为独立软件「田间试验种植规划系统」，**已于 2026-11-29 合并回来**：
+> 代码在 `shared/designplot/`，由 `app.R` 加载，界面入口是「田间种植」（田间规划 / 种植试验 / 种植展示 / 播种列表 / 田间布局图）。
+> 独立仓库 `~/GitHub/designplot2026` 已停更，不是正源。
 
 ## 数据流程
 
@@ -79,7 +81,7 @@ book_plot/
 │   │   ├── report_templates/   # 编排模板（primary.yml / multi_site.yml）
 │   │   │   └── sections/       # 逐节 Markdown 模板
 │   │   └── analysis_html_report.R # HTML 报告
-│   └── designplot/             # 田间种植图模块（已拆独立软件，暂不加载）
+│   └── designplot/             # 田间种植图模块（app.R 已加载，2026-11-29 恢复）
 ├── scripts/                    # 命令行入口
 │   ├── analyze_trial.R         # 分析管线 CLI
 │   ├── build_trial_report.R    # 试验报告生成器 CLI
