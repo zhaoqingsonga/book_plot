@@ -1,6 +1,6 @@
 ---
 name: book-plot-field-book
-description: book_plot（田间记录本生成器，~/GitHub/book_plot）——Shiny 应用 + SQLite 权威库（35 表/665MB）+ designPlot 排布引擎。当问题涉及该项目的试验清单、田间记录、排布图、地块模型、字段记录表统计时使用。只读为主。
+description: book_plot（田间记录本生成器，~/GitHub/book_plot）——Shiny 应用 + SQLite 权威库 data/field_book.sqlite + designPlot 排布引擎。当问题涉及该项目的试验清单、田间记录、排布图、地块模型、字段记录表统计时使用。只读为主。**库大小与表数会变，要数字现查（见下方与 CONTEXT.md 的「数据纪律」）**。
 ---
 
 # book_plot（田间记录本生成器）

@@ -1,6 +1,6 @@
 ---
 name: book_plot
-description: book_plot：在 6 份文档里全文检索，只读查询 data/field_book.sqlite（36 张表），看表结构与真实取值。当问题涉及该项目的文档内容、结构化数据或需要核对具体数字时使用。
+description: book_plot：在 6 份文档里全文检索，只读查询 data/field_book.sqlite，看表结构与真实取值。当问题涉及该项目的文档内容、结构化数据或需要核对具体数字时使用。**表数会变，要数字现查（见下方与 CONTEXT.md 的「数据纪律」）**。
 whenToUse: 问题需要查该项目的**事实性内容**（具体数值、条目、出处）时。**凡是有唯一正确答案的问题，必须用本 skill 查，不许凭记忆作答。**
 ---
 
