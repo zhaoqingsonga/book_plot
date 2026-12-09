@@ -13,6 +13,9 @@ data/_analysis.json
 *.bak.*
 *.sync-conflict-*
 
+# 归档的库快照（约 400MB/个，仅留最近两份，见 data/_backups/）
+/data/_backups/
+
 # macOS
 .DS_Store
 
