@@ -64,6 +64,7 @@ usage <- function() {
       "  Rscript scripts/survey_task.R --writeback --exp <试验ID> [--task <任务ID>] [--yes]\n",
       "  Rscript scripts/survey_task.R --list-good [--exp <试验ID>]\n",
       "  Rscript scripts/survey_task.R --delete-task --task <任务ID> [--yes] [--force]\n",
+      "  Rscript scripts/survey_task.R --undo-task --task <任务ID> [--yes] [--force]   # 撤本轮：账本摘行 + 删任务\n",
       "  Rscript scripts/survey_task.R --close-task --task <任务ID>      # 本轮收工（定稿）\n",
       "  Rscript scripts/survey_task.R --reopen-task --task <任务ID>     # 收工后又想改\n\n",
       "  --db <sqlite路径>   默认 data/field_book.sqlite\n",
@@ -112,6 +113,7 @@ parse_args <- function(args) {
       "--preview-writeback" = { opt$cmd <- "preview"; i <- i + 1 },
       "--writeback"         = { opt$cmd <- "writeback"; i <- i + 1 },
       "--delete-task"       = { opt$cmd <- "delete"; i <- i + 1 },
+      "--undo-task"         = { opt$cmd <- "undo-task"; i <- i + 1 },
       "--list-good"         = { opt$cmd <- "list-good"; i <- i + 1 },
       "--close-task"        = { opt$cmd <- "close-task"; i <- i + 1 },
       "--reopen-task"       = { opt$cmd <- "reopen-task"; i <- i + 1 },
@@ -508,6 +510,37 @@ switch(opt$cmd,
       res_wb <- writeBackSurveyNotes(opt$exp, db_path = db_path, task_id = opt$task)
       cat("回写完成：更新 ", res_wb$updated, " 条，未变 ", res_wb$unchanged, " 条\n", sep = "")
     }
+  }
+  invisible(NULL)
+},
+
+"undo-task" = {
+  if (is.null(opt$task)) fail("需要 --task <任务ID>")
+  res <- undoSurveyTask(opt$task, db_path = db_path, force = opt$force,
+                        preview = !isTRUE(opt$yes))
+  ch <- res$changes
+  cat(if (res$preview) "=== 撤销预览（不会改库）===\n" else "=== 撤销结果 ===\n")
+  if (is.null(ch) || nrow(ch) == 0) {
+    cat("（本轮没有编号）\n")
+  } else {
+    for (i in seq_len(nrow(ch))) {
+      cat(sprintf("[%s] %s\n", ch$code[i], ch$name[i]))
+      cat("  账本原：", if (nzchar(ch$old_value[i])) gsub("\n", "\n      ", ch$old_value[i]) else "（空）", "\n", sep = "")
+      if (ch$n_removed[i] > 0) {
+        cat("  将摘除：", gsub("\n", "\n      ", ch$removed[i]), "\n", sep = "")
+      }
+      cat("  账本新：", if (nzchar(ch$new_value[i])) gsub("\n", "\n      ", ch$new_value[i]) else "（空）", "\n", sep = "")
+    }
+  }
+  cat("\n本轮共摘除 ", res$n_removed, " 行，账本改动 ", res$n_changed, " 个编号\n", sep = "")
+  if (res$n_removed == 0) {
+    cat("提示：账本里没有找到与本轮原话完全匹配的行（可能还没回写，或已被手改），本次只处理调查任务，不动账本。\n")
+  }
+  if (res$preview) {
+    cat("确认无误后执行：Rscript scripts/survey_task.R --undo-task --task ",
+        opt$task, " --yes\n", sep = "")
+  } else {
+    cat("已删除任务 ", opt$task, "\n", sep = "")
   }
   invisible(NULL)
 },

@@ -8,6 +8,9 @@ whenToUse: 用户说"记一下""表现好""不抗除草剂""疑似根腐病""好
 
 **一句话**：用「哪个试验 + 哪些编号 + 哪些性状」把要调查的东西预置进数据库，田里填完手动回写记录本。
 
+> 田间口述 / 田间备注一律走本 CLI —— **不要自己手写临时 R 脚本或直接 SQL 落库**。
+> 唯一例外是 §1.5 建试验（CLI 无此命令）。
+
 ```bash
 cd /Users/m4/GitHub/book_plot
 Rscript scripts/survey_task.R <子命令> [参数]
@@ -47,7 +50,51 @@ Rscript scripts/survey_task.R --new --exp <试验ID> --codes 1-16 --date 2026-12
 | `--writeback` | **回写记录本**（只 UPDATE） | `--exp`、`--yes` |
 | `--close-task` | 本轮收工（定稿） | `--task` |
 | `--reopen-task` | 收工后又要改 | `--task` |
-| `--delete-task` | 删任务（含条目/值/维度） | `--task`、`--yes`；已收工的任务还要 `--force` |
+| `--delete-task` | 只删调查任务（条目/值/维度），**不动账本** | `--task`、`--yes`；已收工的任务还要 `--force` |
+| `--undo-task` | **撤本轮**：账本摘掉本轮写过的行 + 删任务（先预览，`--yes` 才执行） | `--task`、`--yes`；已收工的任务还要 `--force` |
+
+## 1.5 新建试验（CLI 没这个命令，走 R 函数）
+
+`survey_task.R` 只能对**已存在**的试验建任务。建试验走持久层函数，
+App 「上传 Excel → 保存」调的就是这两个：
+
+```r
+setwd("/Users/m4/GitHub/book_plot"); source("shared/db_persistence.R")
+
+mats <- data.frame(code = 1:3, name = c("ZHH23002F5-1-1", "..."),
+                   stageid = c("G26bL001", "..."), place = "海南三亚",
+                   rows = 1, next_stage = "株行", stringsAsFactors = FALSE)
+mats$fieldid <- sprintf("f26bgaKH%05d", mats$code)    # 必须唯一
+
+# ① 试验头（自动生成 experiment_id，如 LINE_20261208132622_4929）
+r1 <- saveLineSelectionRecord(experiment_name = "G-南繁-4.1-转基因-株行-三亚-20261208",
+                              materials_df = mats, db_path = db)
+# ② 编号行（不跑这步 → --list-exps 看得到、--list-plots 是空的）
+saveLineSelectionFieldRecord(experiment_id = r1$experiment_id,
+                             experiment_name = r1$experiment_name,
+                             planting_df = mats, db_path = db)
+```
+
+**两步缺一不可**：`saveLineSelectionRecord` 只写试验头 `line_selection_records`，
+编号行靠 `saveLineSelectionFieldRecord` 写 `*_field_records`。
+群体 / 产比同理，函数名换 `savePopulationRecord` / `saveYieldTestRecord` + 对应的
+`saveXxxFieldRecord`（代码里都在 `shared/db_persistence.R`；这两条是读源码得出的，
+**未实际执行过** —— 只实测了株行那条。首次跑群体/产比时照「副本验证」节走）。
+`code` 存成数值（回查显示 `1.0`）。
+建完用 `--list-exps`、`--list-plots` 回查，再走 §2 建任务。
+
+### ⛔ 先在副本上验，别拿生产库试
+
+建试验是写 `data/`。第一次跑（尤其新字段组合）先：
+
+```bash
+cp data/field_book.sqlite "$TMPDIR/test_book.sqlite"        # 副本
+# 把 db_path / --db 全指向副本，跑完 --list-exps --db 副本 回查
+rm "$TMPDIR/test_book.sqlite"                               # 验完删掉
+stat -f %Sm data/field_book.sqlite                          # 生产库 mtime 应未变
+```
+
+确认无误再对生产库跑。
 
 ## 2. 记一条观察（完整流程）
 
@@ -71,6 +118,25 @@ Rscript scripts/survey_task.R --preview-writeback --exp YIELD_20261123101712_587
 # 回写记录本
 Rscript scripts/survey_task.R --writeback --exp YIELD_20261123101712_5872 --yes
 ```
+
+## 2.5 改 / 删 / 撤：先看有没有回写
+
+| 场景 | 做法 |
+|---|---|
+| **还没回写**，改内容 | 重新 `--add-note` 覆盖（同 task + 同编号） |
+| **还没回写**，删整轮 | `--delete-task --task <ID> --yes` |
+| **还没回写**，删某个编号 | `--add-note --task <ID> --code N --text ""`（空文本 = 清掉该编号本轮的值） |
+| **已回写**，改内容 | 重新 `--add-note` 写新内容 → `--preview-writeback` → `--writeback --yes`；会精确替换旧行，不留残影 |
+| **已回写**，整轮不要了 | `--undo-task --task <ID>` 先预览 → `--undo-task --task <ID> --yes` |
+
+`--undo-task` 的规则：
+
+- 只摘账本里「日期 + 正文」都精确匹配本轮 `survey_task_values` 的行；
+  手写的、或回写后被手改过的行对不上，**原样保留**
+- 摘完再删调查任务（条目/值/维度）
+- 默认只预览；必须显式 `--yes` 才写库；已收工的任务要 `--force`
+- ⚠️ `--delete-task` 只删调查区，**不会**把已回写的文字从账本里摘掉；
+  回写后要删就用 `--undo-task`
 
 ## 3. 记完之后的样子
 
@@ -138,8 +204,25 @@ WHERE (dim='熟期' AND dim_value='早') AND (dim='抗性' AND dim_value LIKE '%
 |---|---|
 | `编号不在该试验里：99` | 编号超范围，用 `--list-plots` 核对 |
 | `编号在试验内不唯一（多重复）` | 多点试验同一编号在多个地点各一条 → 加 `--place <地点>` 收窄范围 |
+| **`--list-exps` 里找不到用户报的试验** | ① 先宽匹配排形近字；② 确认真不存在→问一句「已删还是没导入」；③ 用户说删了/测试→**直接新建**（§1.5），**不要翻备份**；④ 只有用户明说「删错了」才从 `data/field_book.sqlite.bak-before-delete-<EXPERIMENT_ID>-<YYYYMMDD>` 恢复 |
+| **用户报的编号形近字不对**（N↔G、b↔6、l↔1） | 田间口述（语音转写）常把字母听错。不要直接回“没有”；用 `LIKE '%26b%'` 宽匹配再收窄，把「口述编号 ↔ 库里编号 ↔ 品种名」三列摆给用户确认 |
 | `任务 X 已收工，不能再改` | 先 `--reopen-task`，或加 `--force` |
 | `已收工的任务删除要显式加 --force` | 加 `--force` |
+
+### ⚠️ 试验不在库里：先问一句，然后**默认新建**（不是恢复）
+
+本 CLI 所有子命令都要求 `experiment_id` 存在。用户报的试验名 `--list-exps` 里没有时，
+按这个顺序处理：
+
+1. **先排形近字**（见上表 N↔G、b↔6、l↔1）——不少「不存在」其实是语音听错。
+   宽匹配 `LIKE '%26b%'` 收窄，把「口述编号 ↔ 库里编号 ↔ 品种名」摆给用户确认。
+2. 确实不在 → 问一句「**这试验是已经删了，还是还没导入？**」
+3. 用户答「删了 / 测试 / 我让删的」⇒ **直接新建，别去翻备份**。
+   用户说「记一下某试验」的意图是要记，不是要考古。
+4. 只有用户**明说「删错了、要恢复」**才走 `*.bak-before-delete-*`。
+
+⛔ 不要把「从备份恢复」当默认动作：恢复是整库写回（覆盖风险），
+新建只追加一组试验行，代价小一个量级。用户对「你为什么要恢复」会直接不耐烦。
 
 ## 8. 相关
 

@@ -73,6 +73,13 @@ read_note_col <- function(db, experiment_id) {
     params = list(experiment_id))
 }
 
+read_note_of <- function(db, fieldid) {
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  DBI::dbGetQuery(con, "SELECT COALESCE(TianJianBeiZhu,'') v FROM yield_test_field_records WHERE fieldid = ?",
+                  params = list(fieldid))$v[1]
+}
+
 test_that("建表幂等：重复调用不报错且表存在", {
   db <- make_test_db()
   on.exit(unlink(db), add = TRUE)
@@ -435,6 +442,75 @@ test_that("已收工的任务删除时需要 force", {
   DBI::dbDisconnect(con)
 })
 
+test_that("撤销任务：只摘本轮写过的行，手写备注保留，预览不写库", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  DBI::dbExecute(con, "UPDATE yield_test_field_records SET TianJianBeiZhu = '9-10｜手写老备注' WHERE fieldid = 'f001'")
+  DBI::dbDisconnect(con)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1-2", db_path = db)
+  addSurveyNotes(t1$task_id,
+                 data.frame(code = c("1", "2"), value_text = c("花期整齐", "花期整齐")),
+                 db_path = db)
+  writeBackSurveyNotes("YIELD_TEST_001", db)
+  expect_equal(read_note_of(db, "f001"), "9-10｜手写老备注；12-08｜花期整齐")
+  expect_equal(read_note_of(db, "f002"), "12-08｜花期整齐")
+
+  # 预览：算出要摘 2 行，但库不动、任务还在
+  p <- undoSurveyTask(t1$task_id, db, preview = TRUE)
+  expect_true(p$preview)
+  expect_equal(p$n_removed, 2)
+  expect_equal(p$changes$new_value[p$changes$fieldid == "f001"], "9-10｜手写老备注")
+  expect_equal(read_note_of(db, "f001"), "9-10｜手写老备注；12-08｜花期整齐")
+  expect_equal(nrow(listSurveyTasks(db)), 1)
+
+  # 执行：账本只摘我们的行，任务/条目/值全删
+  r <- undoSurveyTask(t1$task_id, db)
+  expect_false(r$preview)
+  expect_equal(r$n_removed, 2)
+  expect_equal(read_note_of(db, "f001"), "9-10｜手写老备注")
+  expect_equal(read_note_of(db, "f002"), "")
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM survey_tasks")$n, 0)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM survey_task_items")$n, 0)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM survey_task_values")$n, 0)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM survey_task_tags")$n, 0)
+  DBI::dbDisconnect(con)
+})
+
+test_that("撤销任务：账本行被手改过就对不上，不误删", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  addSurveyNotes(t1$task_id, data.frame(code = "1", value_text = "花期整齐"), db_path = db)
+  writeBackSurveyNotes("YIELD_TEST_001", db)
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  DBI::dbExecute(con, "UPDATE yield_test_field_records SET TianJianBeiZhu = '12-08｜花期整齐（手改）' WHERE fieldid = 'f001'")
+  DBI::dbDisconnect(con)
+
+  r <- undoSurveyTask(t1$task_id, db)
+  expect_equal(r$n_removed, 0)
+  expect_equal(read_note_of(db, "f001"), "12-08｜花期整齐（手改）")
+  expect_equal(nrow(listSurveyTasks(db)), 0)
+})
+
+test_that("撤销已收工的任务需要 force", {
+  db <- make_test_db()
+  on.exit(unlink(db), add = TRUE)
+
+  t1 <- createSurveyTask("YIELD_TEST_001", survey_date = "2026-12-08", codes = "1", db_path = db)
+  setSurveyTaskStatus(t1$task_id, "closed", db_path = db)
+
+  expect_error(undoSurveyTask(t1$task_id, db), "收工|force")
+  expect_silent(undoSurveyTask(t1$task_id, db, force = TRUE, preview = TRUE))
+  expect_silent(undoSurveyTask(t1$task_id, db, force = TRUE))
+})
+
 test_that("按状态筛任务", {
   db <- make_test_db()
   on.exit(unlink(db), add = TRUE)
@@ -506,13 +582,6 @@ test_that("多点试验：按地点过滤后编号唯一，能正常建任务和
 })
 
 # ---- 结构化评价维度（survey_task_tags）----
-read_note_of <- function(db, fieldid) {
-  con <- DBI::dbConnect(RSQLite::SQLite(), db)
-  on.exit(DBI::dbDisconnect(con), add = TRUE)
-  DBI::dbGetQuery(con, "SELECT COALESCE(TianJianBeiZhu,'') v FROM yield_test_field_records WHERE fieldid = ?",
-                  params = list(fieldid))$v[1]
-}
-
 test_that("打星：记录本里带 ⭐；取消打星后旧行被替换，不留残影", {
   db <- make_test_db()
   on.exit(unlink(db), add = TRUE)

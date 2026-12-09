@@ -1120,3 +1120,118 @@ deleteSurveyTask <- function(task_id, db_path = defaultDbPath(), force = FALSE) 
   })
   invisible(TRUE)
 }
+
+#' 撤销一轮调查：先从账本里精确摘掉本轮写过的行，再删除任务
+#'
+#' 只摘「日期 + 正文」都精确匹配的行：
+#'   - 日期 = 本轮 survey_date 的 MM-DD
+#'   - 正文 = 本轮渲染文本（含 ⭐）或上一版 prev_text
+#' 手写的、或回写后被手改过的行对不上，一律原样保留。
+#'
+#' @param preview TRUE 只返回会怎么改，不写库、不删任务
+#' @return list(task_id, experiment_id, table, changes, n_changed, n_removed, preview)
+undoSurveyTask <- function(task_id, db_path = defaultDbPath(), force = FALSE, preview = FALSE) {
+  con <- openSurveyDb(db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+  task <- DBI::dbGetQuery(con, "SELECT * FROM survey_tasks WHERE task_id = ?", params = list(task_id))
+  if (nrow(task) == 0) stop(sprintf("任务 %s 不存在", task_id))
+  if (identical(task$status[1], "closed") && !isTRUE(force)) {
+    stop(sprintf("任务 %s 已收工，撤销要显式加 --force（或先 --reopen-task）", task_id))
+  }
+
+  experiment_id <- task$experiment_id[1]
+  info <- resolveSurveyTable(con, experiment_id)
+
+  items <- DBI::dbGetQuery(con,
+    "SELECT fieldid, code, name FROM survey_task_items WHERE task_id = ?
+      ORDER BY CAST(code AS REAL), fieldid",
+    params = list(task_id))
+  vals <- DBI::dbGetQuery(con,
+    "SELECT fieldid, trait_name, value_text, survey_date, prev_text
+       FROM survey_task_values WHERE task_id = ?", params = list(task_id))
+  vals <- vals[vals$trait_name == SURVEY_DEFAULT_TRAIT, , drop = FALSE]
+  tags <- DBI::dbGetQuery(con,
+    "SELECT fieldid, dim, dim_value FROM survey_task_tags WHERE task_id = ?", params = list(task_id))
+  good_fids <- unique(tags$fieldid[tags$dim == SURVEY_FLAG_DIM & tags$dim_value == SURVEY_FLAG_VALUE])
+
+  # 账本现值
+  src <- DBI::dbGetQuery(con, sprintf(
+    "SELECT fieldid, COALESCE(%s, '') AS old_value FROM %s WHERE experiment_id = ?",
+    SURVEY_DEFAULT_TRAIT, info$table), params = list(experiment_id))
+  old_map <- setNames(src$old_value, src$fieldid)
+
+  rows <- lapply(seq_len(nrow(items)), function(i) {
+    fid <- items$fieldid[i]
+    mine <- vals[vals$fieldid == fid, , drop = FALSE]
+
+    rendered <- character(0)
+    our_dates <- character(0)
+    if (nrow(mine) > 0) {
+      is_good <- fid %in% good_fids
+      rendered <- vapply(seq_len(nrow(mine)), function(k) {
+        surveyRenderText(mine$value_text[k], is_good)
+      }, character(1))
+      our_dates <- unique(vapply(mine$survey_date, surveyDateTag, character(1)))
+    }
+    prev <- mine$prev_text[!is.na(mine$prev_text) & nzchar(mine$prev_text)]
+    our_texts <- unique(c(rendered, prev))
+    our_texts <- our_texts[nzchar(our_texts)]
+
+    old <- if (fid %in% names(old_map)) unname(old_map[[fid]]) else ""
+    old_lines <- character(0)
+    if (nzchar(trimws(old))) {
+      old_lines <- trimws(unlist(strsplit(old, "[；\n]")))
+      old_lines <- old_lines[nzchar(old_lines)]
+    }
+
+    is_ours <- vapply(old_lines, function(l) {
+      d <- surveyNoteLineDate(l)
+      !is.na(d) && d %in% our_dates && surveyNoteLineText(l) %in% our_texts
+    }, logical(1))
+    kept <- old_lines[!is_ours]
+    removed <- old_lines[is_ours]
+    # 一条都没对上时保留原文（不做格式重排），避免误伤
+    new_value <- if (length(removed) > 0) paste(kept, collapse = "；") else old
+
+    list(fieldid = fid, code = items$code[i], name = items$name[i],
+         old_value = old, new_value = new_value,
+         removed = paste(removed, collapse = "；"),
+         n_removed = length(removed))
+  })
+
+  changes <- data.frame(
+    fieldid   = vapply(rows, function(r) as.character(r$fieldid), character(1)),
+    code      = vapply(rows, function(r) as.character(r$code), character(1)),
+    name      = vapply(rows, function(r) as.character(r$name), character(1)),
+    old_value = vapply(rows, function(r) r$old_value, character(1)),
+    new_value = vapply(rows, function(r) r$new_value, character(1)),
+    removed   = vapply(rows, function(r) r$removed, character(1)),
+    n_removed = vapply(rows, function(r) as.numeric(r$n_removed), numeric(1)),
+    stringsAsFactors = FALSE
+  )
+
+  to_update <- changes$old_value != changes$new_value
+  n_removed <- sum(changes$n_removed)
+  n_changed <- sum(to_update)
+
+  if (!isTRUE(preview)) {
+    DBI::dbWithTransaction(con, {
+      # 只 UPDATE 账本，不 INSERT；定位键 fieldid + experiment_id
+      for (i in which(to_update)) {
+        DBI::dbExecute(con, sprintf(
+          "UPDATE %s SET %s = ? WHERE fieldid = ? AND experiment_id = ?",
+          info$table, SURVEY_DEFAULT_TRAIT),
+          params = list(changes$new_value[i], changes$fieldid[i], experiment_id))
+      }
+      DBI::dbExecute(con, "DELETE FROM survey_task_tags WHERE task_id = ?", params = list(task_id))
+      DBI::dbExecute(con, "DELETE FROM survey_task_values WHERE task_id = ?", params = list(task_id))
+      DBI::dbExecute(con, "DELETE FROM survey_task_items WHERE task_id = ?", params = list(task_id))
+      DBI::dbExecute(con, "DELETE FROM survey_tasks WHERE task_id = ?", params = list(task_id))
+    })
+  }
+
+  list(task_id = task_id, experiment_id = experiment_id, table = info$table,
+       changes = changes, n_changed = n_changed, n_removed = n_removed,
+       preview = isTRUE(preview))
+}

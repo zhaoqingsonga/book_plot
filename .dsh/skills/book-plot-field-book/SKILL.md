@@ -14,10 +14,23 @@ pm2 进程名：`book-plot`，已 online 42h+；重启 `pm2 restart book-plot`
 
 | 组成 | 位置 | 规模（2026-10-25 实测） |
 |---|---|---|
-| 数据（权威） | `data/field_book.sqlite` | 665 MB / **35 表** |
+| 数据（权威） | `data/field_book.sqlite` | ~424 MB / **43 表**（含 8 张 `.plant`/`.sow`）|
 | 数据 | `data/other_trials.sqlite` | 6.3 MB（外来试验导入） |
 | 代码 | `shared/`（36 个 .R） | 核心在 `shared/designplot/` |
 | 入口 | `app.R` + `run.sh` | Shiny 应用 |
+
+### ⭐ 动手前先看仓库里的现成 skill（用户明确要求）
+
+```bash
+ls ~/GitHub/book_plot/.dsh/skills/
+```
+
+仓库里已有（都已通过 `skills.external_dirs` 挂进 Hermes，可直接 `skill_view`）：
+`field-survey-cli`（田间调查/田间备注落库）、`book-plot-field-book`（本 skill）、
+`book-plot-plan-storage-slimming`（排布/存储）、`trial-report-writer`（试验报告）、`book-plot`（项目速查）。
+
+⇒ **先查现成 skill，再决定要不要自己写。** 手搭临时方案（手搓 CSV / 直写 SQL / 自写解析器）
+会把 CLI 里已经封好的护栏（不插 `*_field_records` 行、回写只 UPDATE 且先预览）全部绕过。
 
 ## 二、读库的硬规矩
 
@@ -35,10 +48,13 @@ con = sqlite3.connect("file:/Users/m4/GitHub/book_plot/data/field_book.sqlite?im
 
 ⚠️ `immutable=1` 的代价：它让 SQLite 假装这不是 WAL，**看不见 `-wal`**。当前 `data/` 下**没有** `-wal`/`-shm`，所以数据是完整的；一旦有未 checkpoint 的写入，`immutable=1` 会**静默读到旧数据**。用之前先 `ls data/field_book.sqlite-wal` 确认。
 
-### ⚠️ `data/` 目录绝对不要写
+### ⚠️ `data/` 目录：我**不手搓**写，但有 sanctioned 写入口
 
 活着的 SQLite 库 + 两台机器同步 = 库损坏经典方式。这里曾留下 `field_book.sync-conflict-*.sqlite-shm` 残留。
-**只读。绝不写入项目任何文件或数据库。**
+
+**禁止的是我手写 SQL 改库**（如 `sqlite3 ... UPDATE`、`INSERT INTO *_field_records`）。
+用户正常使用时会写库（Shiny 常驻），且有两个合法入口可以代它写 —— 见 **坑 7·b**。
+别拿「只读」当理由拒绝用户「记一下」「建个试验」的请求。
 
 ### 大表别 select *
 
@@ -48,15 +64,18 @@ con = sqlite3.connect("file:/Users/m4/GitHub/book_plot/data/field_book.sqlite?im
 
 ## 三、数据地图（实测行数）
 
-**`data/field_book.sqlite`（35 表）**
+**`data/field_book.sqlite`（~43 表）**
 
 三大田间记录表（与 Obsidian `06sqlite/field_records.db` 同源，行数完全一致）：
 
 | 表 | 行数 | 用途 |
 |---|---|---|
-| `population_field_records` | 5119 | 群体（F1–F7） |
-| `yield_test_field_records` | 9531 | 产比（初级产比/多点测试/联合鉴定） |
-| `line_selection_field_records` | 947 | 株行分离选单 |
+| `population_field_records` | ~5741 | 群体（F1–F7） |
+| `yield_test_field_records` | ~10386 | 产比（初级产比/多点测试/联合鉴定） |
+| `line_selection_field_records` | ~4138 | 株行分离选单 |
+
+⚠️ **行数会变：Shiny 应用常驻运行、每天在写库。** 报数字前先 `stat -f %Sm` 看 mtime，
+并现场 `count(*)`，别沿用 skill 里的旧快照（本表只是量级参考）。
 
 ⚠️ `line_selection_field_records` 里有 **513 行挂在 `株行TEST`** 这个测试试验名下 —— 别当成真试验。
 
@@ -163,7 +182,59 @@ f <- designPlot()   # 40 x 14 矩阵
 ```
 `p_a` 格式：每 4 个数一组 = (起始m, 终止m, 起始行, 终止行)。
 
-### 坑 7：项目里原有的 skill 工具链已失效
+### 坑 7：⭐ 某个试验/编号在库里查不到 —— **先宽匹配，再问一句，然后默认新建**
+
+用户报的试验名/编号在库里搜不到时，**不要第二次还回「库里没有」**，但也
+**不要把「从备份恢复」当成默认动作**。按这个顺序走：
+
+```bash
+cd ~/GitHub/book_plot
+# ① 大小写 + 形近字宽匹配（语音转写常把字母听错）
+sqlite3 data/field_book.sqlite "select distinct stageid from line_selection_field_records where lower(stageid) like '%g26b%';"
+# ② 还是查不到 → 看是否有删除备份（只能证明「曾经存在」，不构成恢复理由）
+ls -lt data/*.bak-before-delete-* | head
+```
+
+**形近字表**：`N↔G`、`b↔6`、`l↔1`、大小写。用 `lower(CAST(col AS TEXT)) LIKE '%26b%'` 宽匹配再收窄，
+把「口述编号 ↔ 库里编号 ↔ 品种名」三列摆给用户确认一次。
+
+**确认真不存在** ⇒ 问一句「这试验是已经删了，还是还没导入？」，然后按答案分流：
+
+| 用户回答 | 动作 |
+|---|---|
+| 「删了 / 测试 / 我让删的」 | **直接新建**（`field-survey-cli` §1.5，两个 R 函数）—— 只追加一组试验行 |
+| 「删错了，要恢复」 | 才走 `data/field_book.sqlite.bak-before-delete-<EXPERIMENT_ID>-<YYYYMMDD>` 导回 |
+
+⛔ **恢复是整库写回（覆盖风险），新建只追加。** 用户对「你为什么要恢复」会直接不耐烦 ——
+「记一下某试验」的意图是要记，不是考古。删就删了，别回头翻备份。
+
+**取证**：SQL 查不到但要用 shell 确认某前缀曾在库里的，`SQLite 删行只是标记、字节还在`：
+`strings data/field_book.sqlite | grep -oi '<前缀>[0-9]*'`。
+
+### 坑 7·b：⚠️ 这个库**不是只读的** —— 有 sanctioned 写路径
+
+上面「只读铁律」管的是**我手搓 SQL 直接改库**。用户在正常使用时**会写库**：
+Shiny App 常驻在跑，`data/field_book.sqlite` 的 mtime 会变（实测同一会话内从 12-04 跳到当天 13:00）。
+
+合法写入口只有两个：
+- **`field-survey-cli` / `Rscript scripts/survey_task.R`** —— 田间调查任务 + 回写田间备注
+- **`shared/db_persistence.R` 的 `saveXxxRecord()` / `saveXxxFieldRecord()`** —— 建试验（App「上传 Excel → 保存」调的就是它们）
+
+⇒ 用户说「记一下」「建个试验」时，**这两个入口是允许用的**，别拿「data/ 只读」当理由拒绝。
+仍然禁止的是：手写 `INSERT INTO *_field_records`（会让亩产双计数）、绕过 CLI 直接 `sqlite3 ... UPDATE`。
+
+### 坑 8：表名带点号（`.plant` / `.sow`）必须加双引号
+
+`PRAGMA table_info(常规地块1东侧.plant)` → `near ".": syntax error`。
+跨表扫描时先 `select name from sqlite_master`，然后一律用 `"{表名}"` 引起来：
+
+```python
+for t in tabs:
+    cols = [r[1] for r in c.execute(f'PRAGMA table_info("{t}")')]
+    n = c.execute(f'select count(*) from "{t}" where ...')
+```
+
+### 坑 9：项目里原有的 skill 工具链已失效
 
 `.dsh/skills/book-plot/SKILL.md` 指向的 `projkit`（`~/Documents/0soyhub/lib/projkit/proj.py`）**已不存在**，
 备份脚本 `~/Documents/0soyhub/scripts/backup_field_book.py` 也不在了。
